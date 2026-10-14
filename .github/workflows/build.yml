@@ -19,8 +19,6 @@ jobs:
       matrix:
         include:
           - os: windows-2022
-            arch: x86
-          - os: windows-2022
             arch: x64
           - os: macos-latest
             arch: arm64
@@ -97,6 +95,5 @@ jobs:
       with:
         files: |
           RnSApp_Windows_x64_${{ github.ref_name }}.zip
-          RnSApp_Windows_x86_${{ github.ref_name }}.zip
           RnSApp_macOS_arm64_${{ github.ref_name }}.zip
           RnSApp_macOS_x64_${{ github.ref_name }}.zip
