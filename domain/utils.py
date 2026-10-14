@@ -3,67 +3,33 @@ import numpy as np
 from .errors import ListsNotSameLength
 
 
-def weighted_linear_fit(x, y, residual_weights):
-    """Fit ``y = slope*x + intercept`` using residual multipliers.
-
-    ``residual_weights`` are the multipliers applied to residuals, therefore
-    the minimized objective is ``sum((weight * residual) ** 2)``.  This is the
-    same convention used by ``numpy.polyfit(..., w=...)``.
-    """
+def linear_fit(
+    x: list[float] | np.ndarray,
+    y: list[float] | np.ndarray,
+) -> tuple[float, float]:
+    """Fit ``y = slope*x + intercept`` with equal influence for every point."""
 
     x_values = np.asarray(x, dtype=float)
     y_values = np.asarray(y, dtype=float)
-    weights = np.asarray(residual_weights, dtype=float)
-    if x_values.ndim != 1 or y_values.ndim != 1 or weights.ndim != 1:
+    if x_values.ndim != 1 or y_values.ndim != 1:
         raise ValueError("Fit inputs must be one-dimensional")
-    if not (len(x_values) == len(y_values) == len(weights)):
+    if len(x_values) != len(y_values):
         raise ListsNotSameLength
-
-    finite = np.isfinite(x_values) & np.isfinite(y_values) & np.isfinite(weights) & (weights > 0)
-    x_values = x_values[finite]
-    y_values = y_values[finite]
-    weights = weights[finite]
+    if not (np.isfinite(x_values).all() and np.isfinite(y_values).all()):
+        raise ValueError("Fit inputs must be finite")
     if len(x_values) < 2 or np.unique(x_values).size < 2:
         raise ValueError("At least two points with distinct x values are required")
 
-    objective_weights = weights**2
-    total_weight = np.sum(objective_weights)
-    x_mean = np.sum(objective_weights * x_values) / total_weight
-    y_mean = np.sum(objective_weights * y_values) / total_weight
+    x_mean = np.mean(x_values)
+    y_mean = np.mean(y_values)
     centered_x = x_values - x_mean
-    denominator = np.sum(objective_weights * centered_x**2)
+    denominator = np.sum(centered_x**2)
     if denominator == 0:
-        raise ValueError("Cannot fit data with zero weighted x variance")
+        raise ValueError("Cannot fit data with zero x variance")
 
-    slope = np.sum(objective_weights * centered_x * (y_values - y_mean)) / denominator
+    slope = np.sum(centered_x * (y_values - y_mean)) / denominator
     intercept = y_mean - slope * x_mean
     return float(slope), float(intercept)
-
-
-def linear_fit(x, y):
-    """Unweighted least-squares fit kept for callers that explicitly need OLS."""
-
-    return weighted_linear_fit(x, y, np.ones(len(x), dtype=float))
-
-
-def inverse_diameter_linear_fit(diameters, y):
-    """Fit using ``1 / diameter`` residual multipliers.
-
-    Consequently the coefficient in the weighted least-squares sum is
-    ``1 / diameter**2``. Empty, non-finite and non-positive diameters are not
-    valid measurements for this fit and are excluded together with their y.
-    """
-
-    diameter_values = np.asarray(diameters, dtype=float)
-    y_values = np.asarray(y, dtype=float)
-    if diameter_values.ndim != 1 or y_values.ndim != 1:
-        raise ValueError("Fit inputs must be one-dimensional")
-    if len(diameter_values) != len(y_values):
-        raise ListsNotSameLength
-    valid = np.isfinite(diameter_values) & np.isfinite(y_values) & (diameter_values > 0)
-    diameter_values = diameter_values[valid]
-    y_values = y_values[valid]
-    return weighted_linear_fit(diameter_values, y_values, 1.0 / diameter_values)
 
 
 def linear(x: float, b: float, a: float):

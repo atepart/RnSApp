@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 class RnSApp(QtWidgets.QMainWindow):
     def __init__(self, repo: InMemoryCellRepository | None = None, excel_io: CellDataIO | None = None) -> None:
         super(RnSApp, self).__init__()
+        self.setWindowTitle(f"RnSApp — {__version__}")
         self.setGeometry(100, 100, 1400, 900)
         # Keep references to background workers/threads to prevent GC-related crashes
         self._update_fetch_thread = None

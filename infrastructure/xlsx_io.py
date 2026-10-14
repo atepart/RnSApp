@@ -4,15 +4,14 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import openpyxl
-from openpyxl.cell.cell import Cell
 from openpyxl.chart import Reference, ScatterChart, Series
 from openpyxl.chart.axis import ChartLines
-from openpyxl.chart.data_source import NumData, NumVal
 from openpyxl.chart.marker import Marker
 from openpyxl.chart.shapes import GraphicalProperties
+from openpyxl.chart.trendline import Trendline
 from openpyxl.drawing.line import LineProperties
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 
 from domain.constants import BLUE, RED, DataTableColumns, ParamTableColumns
@@ -26,31 +25,8 @@ from domain.utils import (
     calculate_rns_over_rn,
     calculate_rns_per_sample,
     drop_nans,
-    inverse_diameter_linear_fit,
+    linear_fit,
 )
-
-XLSX_HEADER_INPUT_COLOR = "1F4E78"
-XLSX_HEADER_CALCULATED_COLOR = "0F6B78"
-XLSX_HEADER_WEIGHT_COLOR = "6A4C93"
-XLSX_HEADER_RESULTS_COLOR = "3B6E48"
-XLSX_HEADER_METADATA_COLOR = "455A64"
-XLSX_INPUT_FILL_COLOR = "FFF4CC"
-XLSX_CALCULATED_FILL_COLOR = "EAF4F8"
-XLSX_WEIGHT_FILL_COLOR = "F1ECFA"
-XLSX_RESULTS_FILL_COLOR = "E6F4EA"
-XLSX_IDENTIFIER_FILL_COLOR = "F3F6F9"
-XLSX_BORDER_COLOR = "D9E2F3"
-
-
-def _solid_fill(color: str) -> PatternFill:
-    return PatternFill(fill_type="solid", fgColor=color)
-
-
-def _style_header(cell: Cell, color: str) -> None:
-    cell.fill = _solid_fill(color)
-    cell.font = Font(bold=True, color="FFFFFF")
-    cell.border = Border(bottom=Side(style="medium", color=color))
-    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
 
 
 def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]]):
@@ -100,37 +76,16 @@ def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]]):
                 cell.number_format = "0.000"
             if is_header:
                 cell.border = Border(
-                    right=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                    left=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                    top=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                    bottom=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
+                    right=Side(style="thick"), left=Side(style="thick"), top=Side("thick"), bottom=Side(style="thick")
                 )
-                cell.fill = _solid_fill(XLSX_HEADER_INPUT_COLOR)
-                cell.font = Font(bold=True, color="FFFFFF")
-                cell.alignment = Alignment(
-                    horizontal="center",
-                    vertical="center",
-                    wrap_text=True,
-                )
+                cell.font = Font(bold=True)
             elif row_ind % row_group_size == 0:
-                cell.fill = _solid_fill(XLSX_RESULTS_FILL_COLOR)
-                cell.border = Border(
-                    right=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                    left=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                    bottom=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                )
+                cell.border = Border(right=Side(style="thick"), left=Side(style="thick"), bottom=Side(style="thick"))
             else:
-                cell.fill = _solid_fill(XLSX_IDENTIFIER_FILL_COLOR)
-                cell.border = Border(
-                    right=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                    left=Side(style="medium", color=XLSX_HEADER_INPUT_COLOR),
-                )
+                cell.border = Border(right=Side(style="thick"), left=Side(style="thick"))
 
     for row in ws_cells.rows:
-        is_header = (row[0].row - 1) % row_group_size == 0
-        ws_cells.row_dimensions[row[0].row].height = 34 if is_header else 23
-
-    ws_cells.sheet_view.showGridLines = False
+        ws_cells.row_dimensions[row[0].row].height = 21
 
     # Autofit columns so long cell names/values are fully visible
     def _autofit(col_idx: int, extra: int = 2, min_width: int = 12):
@@ -142,10 +97,7 @@ def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]]):
             max_len = max(max_len, len(str(val)))
         if max_len == 0:
             return
-        ws_cells.column_dimensions[get_column_letter(col_idx)].width = min(
-            max(max_len + extra, min_width),
-            36,
-        )
+        ws_cells.column_dimensions[get_column_letter(col_idx)].width = max(max_len + extra, min_width)
 
     for col_idx in range(1, ws_cells.max_column + 1):
         _autofit(col_idx)
@@ -165,7 +117,6 @@ MEAN_EXCLUDED_HEADER = "Не учитывать"
 MEAN_EXCLUDED_ATTR = "mean_excluded"
 SAMPLE_SIZE_INPUT_MODE_HEADER = "Режим ввода размера"
 SAMPLE_SIZE_INPUT_MODE_ATTR = "sample_size_input_mode"
-WEIGHT_HEADER = "Вес (1/D)"
 
 
 def _sanitize_title_component(text: str) -> str:
@@ -224,18 +175,6 @@ class XlsxCellIO(CellDataIO):
             DataTableColumns.SQUARE,
             DataTableColumns.RN_SQRT,
         ]
-        input_data_columns = {
-            DataTableColumns.NUMBER,
-            DataTableColumns.NAME,
-            DataTableColumns.SELECT,
-            DataTableColumns.DIAMETER,
-            DataTableColumns.RESISTANCE,
-        }
-        identifier_columns = {
-            DataTableColumns.NUMBER,
-            DataTableColumns.NAME,
-            DataTableColumns.SELECT,
-        }
 
         def _coerce_value(val, dtype):
             # Convert values to proper numeric types so Excel treats them as numbers
@@ -286,20 +225,13 @@ class XlsxCellIO(CellDataIO):
         for cell_data in repo:
             sheet_name = _compose_cell_sheet_title(cell_data.cell, cell_data.name, wb.sheetnames)
             ws = wb.create_sheet(sheet_name)
-            ws.sheet_view.showGridLines = False
 
             # Write data header (row 1) with styling; widths will be autofit below
             for col_idx, col_def in enumerate(export_data_columns, start=1):
                 hcell = ws.cell(row=1, column=col_idx, value=col_def.slug)
-                if col_def in input_data_columns:
-                    header_color = XLSX_HEADER_INPUT_COLOR
-                else:
-                    header_color = XLSX_HEADER_CALCULATED_COLOR
-                _style_header(hcell, header_color)
-
-            weight_col_idx = len(export_data_columns) + 1
-            weight_header = ws.cell(row=1, column=weight_col_idx, value=WEIGHT_HEADER)
-            _style_header(weight_header, XLSX_HEADER_WEIGHT_COLOR)
+                hcell.font = Font(bold=True)
+                hcell.border = Border(bottom=Side(style="medium"))
+                hcell.alignment = Alignment(horizontal="center", vertical="center")
 
             # Write data values from InitialDataItemList
             # Determine how many rows are present in initial data
@@ -331,10 +263,12 @@ class XlsxCellIO(CellDataIO):
                         c.number_format = "0.000"
 
             # Results header placed to the right with a gap column
-            results_start_col = weight_col_idx + 2
+            results_start_col = len(export_data_columns) + 2
             for i, param in enumerate(results_params, start=0):
                 hcell = ws.cell(row=1, column=results_start_col + i, value=param.name)
-                _style_header(hcell, XLSX_HEADER_RESULTS_COLOR)
+                hcell.font = Font(bold=True)
+                hcell.border = Border(bottom=Side(style="medium"))
+                hcell.alignment = Alignment(horizontal="center", vertical="center")
 
                 # Value row (2)
                 raw_value = getattr(cell_data, param.slug, "")
@@ -346,7 +280,9 @@ class XlsxCellIO(CellDataIO):
 
             mean_excluded_col = results_start_col + len(results_params)
             hcell = ws.cell(row=1, column=mean_excluded_col, value=MEAN_EXCLUDED_HEADER)
-            _style_header(hcell, XLSX_HEADER_METADATA_COLOR)
+            hcell.font = Font(bold=True)
+            hcell.border = Border(bottom=Side(style="medium"))
+            hcell.alignment = Alignment(horizontal="center", vertical="center")
             vcell = ws.cell(
                 row=2,
                 column=mean_excluded_col,
@@ -355,7 +291,9 @@ class XlsxCellIO(CellDataIO):
             vcell.alignment = Alignment(horizontal="center", vertical="center")
             mode_col = mean_excluded_col + 1
             hcell = ws.cell(row=1, column=mode_col, value=SAMPLE_SIZE_INPUT_MODE_HEADER)
-            _style_header(hcell, XLSX_HEADER_METADATA_COLOR)
+            hcell.font = Font(bold=True)
+            hcell.border = Border(bottom=Side(style="medium"))
+            hcell.alignment = Alignment(horizontal="center", vertical="center")
             vcell = ws.cell(
                 row=2,
                 column=mode_col,
@@ -364,12 +302,7 @@ class XlsxCellIO(CellDataIO):
             vcell.alignment = Alignment(horizontal="center", vertical="center")
 
             # Autofit widths for data and results columns based on content
-            def _autofit(
-                col_idx: int,
-                extra: int = 2,
-                min_width: int = 10,
-                max_width: int = 24,
-            ):
+            def _autofit(col_idx: int, extra: int = 2, min_width: int = 10):
                 try:
                     max_len = 0
                     for r in range(1, ws.max_row + 1):
@@ -377,23 +310,16 @@ class XlsxCellIO(CellDataIO):
                         if val is None:
                             continue
                         max_len = max(max_len, len(str(val)))
-                    ws.column_dimensions[get_column_letter(col_idx)].width = min(
-                        max(max_len + extra, min_width), max_width
-                    )
+                    ws.column_dimensions[get_column_letter(col_idx)].width = max(max_len + extra, min_width)
                 except Exception:
                     pass
 
-            for col_idx, col_def in enumerate(export_data_columns, start=1):
-                max_width = 30 if col_def is DataTableColumns.NAME else 22
-                _autofit(col_idx, max_width=max_width)
-            _autofit(weight_col_idx, max_width=16)
+            for col_idx in range(1, len(export_data_columns) + 1):
+                _autofit(col_idx)
             for i, _ in enumerate(results_params, start=0):
-                _autofit(results_start_col + i, max_width=24)
-            _autofit(mean_excluded_col, max_width=18)
-            _autofit(mode_col, max_width=24)
-            ws.column_dimensions[get_column_letter(weight_col_idx + 1)].width = 3
-            ws.freeze_panes = "A2"
-            ws.row_dimensions[1].height = 36
+                _autofit(results_start_col + i)
+            _autofit(mean_excluded_col)
+            _autofit(mode_col)
 
             # Column mapping for clarity (Excel letters)
             results_row = 2
@@ -436,58 +362,10 @@ class XlsxCellIO(CellDataIO):
                         return False
                 diam_val = _nonzero_number(ws.cell(row=row, column=diameter_col_idx).value)
                 res_val = _nonzero_number(ws.cell(row=row, column=resistance_col_idx).value)
-                return diam_val is not None and diam_val > 0 and res_val is not None
+                return diam_val is not None and res_val is not None
 
-            # InitialDataItem rows are zero-based and are written with a +2
-            # offset, so the final table row is max_row_index + 2.
+            # Rows in initial_data are zero-based; include the final measurement.
             data_max_row = max(2, max_row_index + 2)
-
-            body_border = Border(bottom=Side(style="thin", color=XLSX_BORDER_COLOR))
-            for row in range(2, data_max_row + 1):
-                for column, col_def in enumerate(export_data_columns, start=1):
-                    data_cell = ws.cell(row=row, column=column)
-                    if col_def in identifier_columns:
-                        data_cell.fill = _solid_fill(XLSX_IDENTIFIER_FILL_COLOR)
-                    elif col_def in input_data_columns:
-                        data_cell.fill = _solid_fill(XLSX_INPUT_FILL_COLOR)
-                    else:
-                        data_cell.fill = _solid_fill(XLSX_CALCULATED_FILL_COLOR)
-                    data_cell.border = body_border
-                    horizontal_alignment = "left" if col_def is DataTableColumns.NAME else "center"
-                    data_cell.alignment = Alignment(
-                        horizontal=horizontal_alignment,
-                        vertical="center",
-                    )
-
-                weight_cell = ws.cell(row=row, column=weight_col_idx)
-                weight_cell.fill = _solid_fill(XLSX_WEIGHT_FILL_COLOR)
-                weight_cell.border = body_border
-                weight_cell.alignment = Alignment(
-                    horizontal="center",
-                    vertical="center",
-                )
-
-            results_end_col = results_start_col + len(results_params)
-            for column in range(results_start_col, results_end_col):
-                result_cell = ws.cell(row=results_row, column=column)
-                result_cell.fill = _solid_fill(XLSX_RESULTS_FILL_COLOR)
-                result_cell.border = body_border
-                result_cell.font = Font(bold=True, color=XLSX_HEADER_RESULTS_COLOR)
-                result_cell.alignment = Alignment(
-                    horizontal="center",
-                    vertical="center",
-                )
-
-            for column in (mean_excluded_col, mode_col):
-                metadata_cell = ws.cell(row=results_row, column=column)
-                metadata_cell.fill = _solid_fill(XLSX_IDENTIFIER_FILL_COLOR)
-                metadata_cell.border = body_border
-                metadata_cell.alignment = Alignment(
-                    horizontal="center",
-                    vertical="center",
-                )
-
-            ws.auto_filter.ref = f"A1:{get_column_letter(weight_col_idx)}{data_max_row}"
 
             slope_ref = result_ref(ParamTableColumns.SLOPE)
             intercept_ref = result_ref(ParamTableColumns.INTERCEPT)
@@ -509,72 +387,18 @@ class XlsxCellIO(CellDataIO):
                 if DataTableColumns.DIAMETER in data_col_letter
                 else None
             )
-            weight_range = f"{get_column_letter(weight_col_idx)}2:{get_column_letter(weight_col_idx)}{data_max_row}"
-
-            for row in range(2, data_max_row + 1):
-                diameter_ref = data_ref(DataTableColumns.DIAMETER, row)
-                rn_sqrt_ref = data_ref(DataTableColumns.RN_SQRT, row)
-                selected_condition = "TRUE"
-                if select_col_idx:
-                    selected_condition = data_ref(DataTableColumns.SELECT, row)
-                weight_cell = ws.cell(row=row, column=weight_col_idx)
-                weight_cell.value = (
-                    f"=IF(AND({selected_condition},ISNUMBER({diameter_ref}),{diameter_ref}>0,"
-                    f'ISNUMBER({rn_sqrt_ref})),1/{diameter_ref},"")'
-                )
-                weight_cell.number_format = "0.000000"
 
             # Results formulas (slope/intercept/drift/RnS/errors/real areas) with IFERROR guards
             if rn_sqrt_range and diameter_range:
-                helper_start_col = mode_col + 3
-                helper_specs = (
-                    ("_WLS sum w", f"=SUMPRODUCT({weight_range},{weight_range})"),
-                    (
-                        "_WLS sum wD",
-                        f"=SUMPRODUCT({weight_range},{weight_range},{diameter_range})",
-                    ),
-                    (
-                        "_WLS sum wY",
-                        f"=SUMPRODUCT({weight_range},{weight_range},{rn_sqrt_range})",
-                    ),
-                    (
-                        "_WLS sum wD2",
-                        f"=SUMPRODUCT({weight_range},{weight_range},{diameter_range},{diameter_range})",
-                    ),
-                    (
-                        "_WLS sum wDY",
-                        f"=SUMPRODUCT({weight_range},{weight_range},{diameter_range},{rn_sqrt_range})",
-                    ),
-                )
-                helper_refs = []
-                for offset, (header, formula) in enumerate(helper_specs):
-                    helper_col = helper_start_col + offset
-                    ws.cell(row=1, column=helper_col, value=header)
-                    helper_cell = ws.cell(row=2, column=helper_col, value=formula)
-                    helper_cell.number_format = "0.0000000000"
-                    ws.column_dimensions[get_column_letter(helper_col)].hidden = True
-                    helper_refs.append(f"{get_column_letter(helper_col)}2")
-
-                (
-                    weight_sum_ref,
-                    weighted_x_sum_ref,
-                    weighted_y_sum_ref,
-                    weighted_x2_sum_ref,
-                    weighted_xy_sum_ref,
-                ) = helper_refs
-                weighted_denominator = f"{weight_sum_ref}*{weighted_x2_sum_ref}-{weighted_x_sum_ref}^2"
-                weighted_slope = (
-                    f"({weight_sum_ref}*{weighted_xy_sum_ref}-{weighted_x_sum_ref}*{weighted_y_sum_ref})/"
-                    f"({weighted_denominator})"
-                )
                 slope_cell = ws.cell(row=results_row, column=result_col_idx[ParamTableColumns.SLOPE])
-                slope_cell.value = f'=IF(COUNT({weight_range})<2,"",IFERROR({weighted_slope},""))'
+                slope_cell.value = (
+                    f'=IF(COUNT({rn_sqrt_range})<2,"",IFERROR(SLOPE({rn_sqrt_range},{diameter_range}),""))'
+                )
                 slope_cell.number_format = "0.0000"
 
                 intercept_cell = ws.cell(row=results_row, column=result_col_idx[ParamTableColumns.INTERCEPT])
                 intercept_cell.value = (
-                    f'=IF(COUNT({weight_range})<2,"",'
-                    f'IFERROR(({weighted_y_sum_ref}-{slope_ref}*{weighted_x_sum_ref})/{weight_sum_ref},""))'
+                    f'=IF(COUNT({rn_sqrt_range})<2,"",IFERROR(INTERCEPT({rn_sqrt_range},{diameter_range}),""))'
                 )
                 intercept_cell.number_format = "0.0000"
 
@@ -723,14 +547,8 @@ class XlsxCellIO(CellDataIO):
 
                 chart = ScatterChart()
                 chart.title = "Rn^-0.5 vs Диаметр ACAD (μm)"
-                # Excel skips chart series sourced from hidden cells unless
-                # plotVisOnly is disabled. The fit helper columns stay hidden
-                # to keep the exported sheet tidy, but must still be plotted.
-                chart.visible_cells_only = False
-                # Enable lines at chart level so the weighted fit series is
-                # visible immediately; the data series overrides its own line
-                # with noFill and therefore remains markers-only.
-                chart.scatterStyle = "lineMarker"
+                # Show only markers (points) to avoid spurious lines/series
+                chart.scatterStyle = "marker"
                 chart.style = 2
                 chart.x_axis.title = "Диаметр ACAD (μm)"
                 chart.y_axis.title = "Rn^-0.5"
@@ -782,11 +600,20 @@ class XlsxCellIO(CellDataIO):
                     series.marker.graphicalProperties.line.solidFill = blue
                     if getattr(series.graphicalProperties, "line", None) is not None:
                         series.graphicalProperties.line.noFill = True
+                # Trendline: show equation only (no R^2); paint it RED
+                with contextlib.suppress(Exception):
+                    series.trendline = Trendline(trendlineType="linear", dispEq=True, dispRSqr=False)
+                    red = RED.lstrip("#").upper()
+                    try:
+                        series.trendline.graphicalProperties.line.solidFill = red
+                    except Exception:
+                        # Fallback property name in some versions
+                        series.trendline.spPr = GraphicalProperties(ln=LineProperties(solidFill=red))
+
                 chart.varyColors = False
                 chart.series.append(series)
 
-                # Ensure axis range includes x-intercept (drift) and draw the same
-                # weighted fit as the application instead of Excel's unweighted trendline.
+                # Ensure axis range includes x-intercept (drift); extend trendline via forecast to reach it
                 with contextlib.suppress(Exception):
                     drift = float(getattr(cell_data, "drift", 0.0))
                     x_vals: List[float] = []
@@ -795,54 +622,18 @@ class XlsxCellIO(CellDataIO):
                         if xv not in (None, ""):
                             x_vals.append(float(xv))
                     if x_vals:
-                        fit_min = min(min(x_vals), drift)
-                        fit_max = max(max(x_vals), drift)
-                        chart.x_axis.scaling.min = fit_min
-                        chart.x_axis.scaling.max = fit_max
-
-                        fit_x_col = mode_col + 1
-                        fit_y_col = mode_col + 2
-                        ws.cell(row=1, column=fit_x_col, value="_Weighted fit X")
-                        ws.cell(row=1, column=fit_y_col, value="_Weighted fit Y")
-                        ws.cell(row=2, column=fit_x_col, value=fit_min)
-                        ws.cell(row=3, column=fit_x_col, value=fit_max)
-                        for fit_row in (2, 3):
-                            fit_x_ref = f"{get_column_letter(fit_x_col)}{fit_row}"
-                            ws.cell(
-                                row=fit_row,
-                                column=fit_y_col,
-                                value=f"={slope_ref}*{fit_x_ref}+{intercept_ref}",
-                            )
-                        ws.column_dimensions[get_column_letter(fit_x_col)].hidden = True
-                        ws.column_dimensions[get_column_letter(fit_y_col)].hidden = True
-
-                        fit_x_values = Reference(ws, min_col=fit_x_col, min_row=2, max_row=3)
-                        fit_y_values = Reference(ws, min_col=fit_y_col, min_row=2, max_row=3)
-                        fit_series = Series(fit_y_values, fit_x_values, title="Fit (w=1/D)")
-                        fit_x_cache = (fit_min, fit_max)
-                        fit_x_points = [NumVal(idx=index, v=value) for index, value in enumerate(fit_x_cache)]
-                        fit_series.xVal.numRef.numCache = NumData(
-                            formatCode="General",
-                            ptCount=2,
-                            pt=fit_x_points,
-                        )
-                        fit_slope = float(getattr(cell_data, "slope", np.nan))
-                        fit_intercept = float(getattr(cell_data, "intercept", np.nan))
-                        if np.isfinite(fit_slope) and np.isfinite(fit_intercept):
-                            cached_fit_y = (
-                                fit_slope * fit_min + fit_intercept,
-                                fit_slope * fit_max + fit_intercept,
-                            )
-                            fit_y_points = [NumVal(idx=index, v=value) for index, value in enumerate(cached_fit_y)]
-                            fit_series.yVal.numRef.numCache = NumData(
-                                formatCode="General",
-                                ptCount=2,
-                                pt=fit_y_points,
-                            )
-                        fit_series.marker = Marker(symbol="none")
-                        red = RED.lstrip("#").upper()
-                        fit_series.graphicalProperties.line.solidFill = red
-                        chart.series.append(fit_series)
+                        chart.x_axis.scaling.min = min(min(x_vals), drift)
+                        chart.x_axis.scaling.max = max(max(x_vals), drift)
+                        # Forecast distances measured along X units
+                        try:
+                            backward = max(0.0, min(x_vals) - drift)
+                            forward = max(0.0, drift - max(x_vals))
+                            if hasattr(series.trendline, "backward"):
+                                series.trendline.backward = round(backward, 2)
+                            if hasattr(series.trendline, "forward"):
+                                series.trendline.forward = round(forward, 2)
+                        except Exception:
+                            pass
 
                 # Place chart under the results table and stretch to Q21
                 chart_anchor_row = 4
@@ -1036,7 +827,7 @@ class XlsxCellIO(CellDataIO):
 
             if len(diam_arr) >= 2:
                 with contextlib.suppress(Exception):
-                    slope, intercept = inverse_diameter_linear_fit(diam_arr, rn_arr)
+                    slope, intercept = linear_fit(diam_arr, rn_arr)
             if _is_nan(slope):
                 slope = 0.0
             if _is_nan(intercept):

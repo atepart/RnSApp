@@ -14,7 +14,7 @@ from domain.utils import (
     calculate_rns_over_rn,
     calculate_rns_per_sample,
     drop_nans,
-    inverse_diameter_linear_fit,
+    linear_fit,
 )
 from ui.widgets import TableWidgetItem
 
@@ -81,12 +81,14 @@ class CalculationService:
             return False
 
         try:
-            slope, intercept = inverse_diameter_linear_fit(diameter_list, rn_sqrt_list)
+            slope, intercept = linear_fit(diameter_list, rn_sqrt_list)
+            if slope == 0:
+                raise ValueError("A horizontal fit cannot determine drift or RnS")
         except (ListsNotSameLength, ValueError, ZeroDivisionError):
             QtWidgets.QMessageBox.warning(
                 None,
                 "Не корректные данные!",
-                "Для аппроксимации нужны минимум две точки с различными положительными диаметрами",
+                "Нужны разные диаметры, конечные значения и ненулевой наклон",
             )
             return False
         if slope < 0:
