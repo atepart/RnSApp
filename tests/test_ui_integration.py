@@ -64,6 +64,7 @@ class RealUiWorkflowTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_calculate_record_plot_export_and_save(self):
+        assert self.window.planned_drift.value() == 0.45
         expected_slope = 0.05
         expected_intercept = 0.1
         for row, diameter in enumerate((1.0, 2.0, 4.0, 8.0)):
@@ -83,6 +84,9 @@ class RealUiWorkflowTests(unittest.TestCase):
         intercept = self.window.param_table.get_column_value(0, ParamTableColumns.INTERCEPT)
         self.assertAlmostEqual(slope, expected_slope, places=9)
         self.assertAlmostEqual(intercept, expected_intercept, places=9)
+        params = self.window.param_table
+        planned_drift = params.get_column_value(0, ParamTableColumns.PLANNED_DRIFT)
+        assert planned_drift == 0.45
         assert (self.artifact_dir / "01-calculated-layout.png").parent.exists()
         assert self.window.grab().save(str(self.artifact_dir / "01-calculated-layout.png"))
 

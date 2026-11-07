@@ -104,7 +104,7 @@ class RnSApp(QtWidgets.QMainWindow):
         self.planned_drift = QtWidgets.QDoubleSpinBox(self)
         self.planned_drift.setDecimals(3)
         self.planned_drift.setRange(0, 100000)
-        self.planned_drift.setValue(0.46)
+        self.planned_drift.setValue(0.45)
         self.planned_drift.setToolTip(planned_hint)
         self.planned_drift.setSuffix(" μm")
 
