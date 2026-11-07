@@ -8,6 +8,7 @@ import requests
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from infrastructure.updater import list_releases
+from ui.theme import APPEARANCES, load_theme
 
 
 class DownloadReleaseWorker(QtCore.QObject):
@@ -146,6 +147,7 @@ class ReleasePickerDialog(QtWidgets.QDialog):
         self.resize(640, 520)
         self._releases = releases
         self._current_version = current_version
+        self._colors = APPEARANCES[load_theme()]
         self.selected = None
 
         layout = QtWidgets.QVBoxLayout()
@@ -153,7 +155,8 @@ class ReleasePickerDialog(QtWidgets.QDialog):
 
         if current_version:
             cv_label = QtWidgets.QLabel(f"Текущая версия: {current_version}")
-            cv_label.setStyleSheet("font-weight: bold; color: #d35400;")
+            accent = self._colors.release_accent
+            cv_label.setStyleSheet(f"font-weight: bold; color: {accent};")
             layout.addWidget(cv_label)
 
         self.listw = QtWidgets.QListWidget()
@@ -203,8 +206,8 @@ class ReleasePickerDialog(QtWidgets.QDialog):
             if not getattr(r, "asset", None) or not getattr(r.asset, "download_url", ""):
                 item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEnabled)
             if is_current:
-                item.setBackground(QtCore.Qt.GlobalColor.yellow)
-                item.setForeground(QtCore.Qt.GlobalColor.black)
+                item.setBackground(QtGui.QBrush(QtGui.QColor(self._colors.release_background)))
+                item.setForeground(QtGui.QBrush(QtGui.QColor(self._colors.release_text)))
                 item.setFont(self._bold_font(item.font()))
             item.setData(QtCore.Qt.UserRole, r)
             self.listw.addItem(item)

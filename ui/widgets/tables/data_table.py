@@ -4,7 +4,6 @@ from typing import List
 
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
-from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QHeaderView
 
 from domain.constants import DataTableColumns
@@ -64,8 +63,6 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
         except Exception:
             pass
         self.horizontalHeader().setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        # Use stylesheet to draw bottom border separating header from data
-        self.horizontalHeader().setStyleSheet("QHeaderView::section { border-bottom: 2px solid black; }")
         self.setHorizontalHeaderLabels(DataTableColumns.get_all_names())
         self.setColumnWidth(DataTableColumns.NAME.index, 160)
         self.setColumnWidth(DataTableColumns.RESISTANCE.index, 160)
@@ -398,17 +395,6 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
             self.setItem(row, DataTableColumns.DRIFT.index, TableWidgetItem(""))
             self.setItem(row, DataTableColumns.RN_SQRT.index, TableWidgetItem(""))
             self.setItem(row, DataTableColumns.SQUARE.index, TableWidgetItem(""))
-
-    def color_row(self, row, background_color, text_color):
-        self.end_editing()
-        with contextlib.suppress(TypeError):
-            self.itemChanged.disconnect()
-        for col in range(self.columnCount()):
-            item = self.item(row, col)
-            if item:
-                item.setBackground(QBrush(QColor(background_color)))
-                item.setForeground(QBrush(QColor(text_color)))
-        self.itemChanged.connect(self.on_item_changed)
 
     def dump_data(self):
         data = []

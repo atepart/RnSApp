@@ -2,8 +2,9 @@ import contextlib
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from domain.constants import BLACK, RNS_ERROR_COLOR, WHITE, ParamTableColumns
+from domain.constants import ParamTableColumns
 from domain.models import Item
+from ui.theme import TableColors
 from ui.widgets.delegates import RnSErrorPercentDelegate, RoundedDelegate
 from ui.widgets.tables.item import TableWidgetItem
 from ui.widgets.tables.mixins import TableMixin
@@ -24,7 +25,6 @@ class ParamTable(TableMixin, QtWidgets.QTableWidget):
         except Exception:
             pass
         self.horizontalHeader().setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.horizontalHeader().setStyleSheet("QHeaderView::section { border-bottom: 2px solid black; }")
         # Keep result columns stable after calculation; content can become much wider than the useful display width.
         self.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.Interactive)
         self.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -32,6 +32,7 @@ class ParamTable(TableMixin, QtWidgets.QTableWidget):
         self.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.verticalHeader().setVisible(False)
         self.setFixedHeight(self.rowHeight(0) + self.horizontalHeader().height())
+        self.horizontalScrollBar().rangeChanged.connect(self._update_table_height)
         # Center items by default via TableWidgetItem and stylesheet
         self.setStyleSheet("QTableWidget::item { text-align: center; }")
 
@@ -87,21 +88,28 @@ class ParamTable(TableMixin, QtWidgets.QTableWidget):
 
         self.clear_all()
 
+    def apply_theme(self, colors: TableColors) -> None:
+        super().apply_theme(colors)
+        self._update_table_height()
+
+    def _update_table_height(self) -> None:
+        scrollbar = self.horizontalScrollBar()
+        hint = QtWidgets.QStyle.StyleHint.SH_ScrollBar_Transient
+        transient = scrollbar.style().styleHint(hint, None, scrollbar)
+        scroll_height = 0
+        if scrollbar.maximum() > 0 and not transient:
+            scroll_height = scrollbar.sizeHint().height()
+        header_height = self.horizontalHeader().sizeHint().height()
+        content_height = self.rowHeight(0) + header_height + scroll_height
+        self.setFixedHeight(content_height + 2 * self.frameWidth())
+
     def get_column_value(self, row: int, column: ParamTableColumns):
         return super().get_column_value(row, column)
 
     def clear_all(self):
         for col in range(self.columnCount()):
             self.setItem(0, col, TableWidgetItem(""))
-        self.color_all(background_color=WHITE, text_color=BLACK)
-
-    def color_all(self, background_color, text_color):
-        for row in range(self.rowCount()):
-            for col in range(self.columnCount()):
-                item = self.item(row, col)
-                if item:
-                    item.setBackground(QtGui.QBrush(QtGui.QColor(background_color)))
-                    item.setForeground(QtGui.QBrush(QtGui.QColor(text_color)))
+        self.set_row_error(0, False)
 
     def _apply_initial_column_widths(self):
         header_metrics = QtGui.QFontMetrics(self.horizontalHeader().font())
@@ -179,10 +187,7 @@ class ParamTable(TableMixin, QtWidgets.QTableWidget):
             has_invalid_approximation = float(data.slope) < 0
         except Exception:
             has_invalid_approximation = False
-        if has_invalid_approximation:
-            self.color_all(background_color=RNS_ERROR_COLOR, text_color=WHITE)
-        else:
-            self.color_all(background_color=WHITE, text_color=BLACK)
+        self.set_row_error(0, has_invalid_approximation)
 
     def is_empty(self):
         # Consider the table non-empty if key computed fields are present.

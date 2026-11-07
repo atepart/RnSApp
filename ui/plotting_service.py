@@ -1,4 +1,3 @@
-import contextlib
 from contextlib import contextmanager
 
 import numpy as np
@@ -7,9 +6,10 @@ from pyqtgraph.exporters import ImageExporter, SVGExporter
 from pyqtgraph.GraphicsScene import exportDialog as pg_export_dialog
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from domain.constants import PLOT_COLORS, DataTableColumns, ParamTableColumns
+from domain.constants import DataTableColumns, ParamTableColumns
 from domain.errors import ListsNotSameLength
 from domain.utils import drop_nans, linear
+from ui.theme import APPEARANCES, PlotColors, Theme
 
 SCREEN_AXIS_LABEL_SIZE = "20px"
 SCREEN_TICK_FONT_SIZE = 12
@@ -49,31 +49,27 @@ class PlotService:
         self.plot = plot_widget
         self.data_table = data_table
         self.param_table = param_table
-
-    @staticmethod
-    def _cell_plot_names(item):
-        return {item.name, f"{item.name} (fit)", f"{item.name} (data)"}
+        self.colors = APPEARANCES[Theme.DEFAULT].plot
 
     @staticmethod
     def _mark_cell_plot_item(plot_item, cell: int):
         setattr(plot_item, "_rns_cell", cell)
 
-    def prepare_plot(self):
+    def prepare_plot(self) -> None:
         y_label = "1/√Rₙ"
         x_label = "Диаметр ACAD (μm)"
-        self.plot.setBackground("w")
-        self.plot.setLabel("left", y_label, color="#413C58")
-        self.plot.setLabel("bottom", x_label, color="#413C58")
+        self.plot.setLabel("left", y_label)
+        self.plot.setLabel("bottom", x_label)
         plot_item = self.plot.getPlotItem()
         if plot_item.legend is None:
             self.plot.addLegend()
+        self.apply_theme(self.colors)
         self.apply_font_profile(
             axis_label_size=SCREEN_AXIS_LABEL_SIZE,
             tick_font_size=SCREEN_TICK_FONT_SIZE,
             legend_text_size=SCREEN_LEGEND_TEXT_SIZE,
         )
         self.configure_export_dialog()
-        self.plot.showGrid(x=True, y=True)
 
     def configure_export_dialog(self) -> None:
         scene = self.plot.scene()
@@ -98,7 +94,13 @@ class PlotService:
 
         if plot_item.legend is not None:
             plot_item.legend.setLabelTextSize(legend_text_size)
+            self._refresh_legend_labels()
         self._refresh_plot_layout()
+
+    def _refresh_legend_labels(self) -> None:
+        # pyqtgraph 0.13 sets label attributes without rebuilding their HTML.
+        for _, label in self.plot.getPlotItem().legend.items:
+            label.setText(label.text)
 
     def _refresh_plot_layout(self) -> None:
         """Recalculate axis geometry before rendering after a font change."""
@@ -157,6 +159,7 @@ class PlotService:
                     axis.setHeight(state["size"])
             if plot_item.legend is not None and legend_size is not None:
                 plot_item.legend.setLabelTextSize(legend_size)
+                self._refresh_legend_labels()
             self._refresh_plot_layout()
 
     def export_visual(self, exporter, export_callable, *args, **kwargs):
@@ -176,25 +179,49 @@ class PlotService:
         finally:
             exporter.getSourceRect = original_source_rect
 
-    def apply_theme(self, dark: bool):
-        bg = "#121212" if dark else "#FFFFFF"
-        fg = "#E0E0E0" if dark else "#1F1F1F"
-        self.plot.setBackground(bg)
+    def apply_theme(self, colors: PlotColors) -> None:
+        previous = self.colors
+        self.colors = colors
+        self.plot.setBackground(colors.background)
         plot_item = self.plot.getPlotItem()
         for name in ("left", "bottom", "right", "top"):
             axis = plot_item.getAxis(name)
-            if axis is not None:
-                axis.setPen(fg)
-                with contextlib.suppress(Exception):
-                    axis.setTextPen(fg)
-
-        # slightly adjust grid visibility
-        with contextlib.suppress(Exception):
-            plot_item.showGrid(x=True, y=True, alpha=0.3 if dark else 0.25)
+            axis.setPen(colors.axis)
+            axis.setTextPen(colors.axis)
+            axis.setLabel(
+                axis.labelText,
+                units=axis.labelUnits,
+                unitPrefix=axis.labelUnitPrefix,
+                **(axis.labelStyle | {"color": colors.label}),
+            )
+        plot_item.showGrid(x=True, y=True, alpha=colors.grid_alpha)
+        if plot_item.legend is not None:
+            plot_item.legend.setLabelTextColor(colors.axis)
+            self._refresh_legend_labels()
+        for item in plot_item.listDataItems():
+            cell = getattr(item, "_rns_cell", None)
+            if cell is None and not getattr(item, "_rns_current", False):
+                continue
+            color = colors.series if cell is None else colors.cell(cell)
+            current_data = cell is None and item.name() == "Data"
+            stroke = colors.data_stroke if current_data else color
+            if item.opts["pen"] is not None:
+                pen = pg.mkPen(item.opts["pen"])
+                pen.setColor(QtGui.QColor(stroke))
+                item.setPen(pen)
+            if item.opts["symbol"] is not None:
+                item.setSymbolBrush(color)
+                symbol_pen = pg.mkPen(item.opts["symbolPen"])
+                symbol_pen.setColor(QtGui.QColor(stroke))
+                item.setSymbolPen(symbol_pen)
+        dialog = getattr(self.plot.scene(), "exportDialog", None)
+        exporter = getattr(dialog, "currentExporter", None)
+        if isinstance(exporter, (ImageExporter, SVGExporter)):
+            params = exporter.parameters()
+            if params["background"] == QtGui.QColor(previous.background):
+                params["background"] = QtGui.QColor(colors.background)
 
     def plot_current_data(self):
-        from domain.constants import DataTableColumns  # avoid cycles
-
         diameter_list = self.data_table.get_column_values(DataTableColumns.DIAMETER)
         rn_sqrt_list = self.data_table.get_column_values(DataTableColumns.RN_SQRT)
         try:
@@ -212,14 +239,25 @@ class PlotService:
         slope = self.param_table.get_column_value(0, ParamTableColumns.SLOPE)
         intercept = self.param_table.get_column_value(0, ParamTableColumns.INTERCEPT)
 
-        plotItem = self.plot.getPlotItem()
-        items_data = [item for item in plotItem.items if item.name() == "Data"]
-        items_fit = [item for item in plotItem.items if item.name() == "Fit"]
+        items = self.plot.getPlotItem().listDataItems()
+        current_items = (item for item in items if getattr(item, "_rns_current", False))
+        current = {item.name(): item for item in current_items}
 
-        if len(items_data):
-            items_data[0].setData(diameter_list, rn_sqrt_list)
+        color = self.colors.series
+        if "Data" in current:
+            current["Data"].setData(diameter_list, rn_sqrt_list)
         else:
-            self.plot.plot(diameter_list, rn_sqrt_list, name="Data", symbolSize=6, symbolBrush="#000000")
+            data_item = self.plot.plot(
+                diameter_list,
+                rn_sqrt_list,
+                name="Data",
+                pen=pg.mkPen(self.colors.data_stroke),
+                symbol="o",
+                symbolSize=6,
+                symbolBrush=color,
+                symbolPen=pg.mkPen(self.colors.data_stroke),
+            )
+            data_item._rns_current = True
 
         if drift is None or slope is None or intercept is None:
             return True
@@ -233,20 +271,13 @@ class PlotService:
             fit_x.append(drift)
         y_appr = np.vectorize(lambda x: linear(x, slope, intercept))(fit_x)
 
-        if len(items_fit):
-            items_fit[0].setData(fit_x, y_appr)
-            return None
+        if "Fit" in current:
+            current["Fit"].setData(fit_x, y_appr)
         else:
-            pen2 = pg.mkPen(color="#000000", width=3)
-            self.plot.plot(
-                fit_x,
-                y_appr,
-                name="Fit",
-                pen=pen2,
-                symbolSize=0,
-                symbolBrush=pen2.color(),
-            )
-            return None
+            fit_pen = pg.mkPen(color, width=3)
+            fit_item = self.plot.plot(fit_x, y_appr, name="Fit", pen=fit_pen)
+            fit_item._rns_current = True
+        return None
 
     def plot_cell(self, cell: int, repo):
         item = repo.get(cell=cell)
@@ -304,18 +335,11 @@ class PlotService:
                 y_appr = np.vectorize(lambda x: linear(x, slope, intercept))(fit_x)
 
         # Color by cell number
-        color = PLOT_COLORS[(cell - 1) % len(PLOT_COLORS)]
+        color = self.colors.cell(cell)
         pen = pg.mkPen(color=color, width=3)
 
         # Remove previous items for this cell (data and fit) if exist
-        plotItem = self.plot.getPlotItem()
-        to_remove = [
-            it
-            for it in plotItem.items
-            if getattr(it, "_rns_cell", None) == cell or it.name() in self._cell_plot_names(item)
-        ]
-        for it in to_remove:
-            plotItem.removeItem(it)
+        self.remove_cell_plot(cell)
 
         # Plot scatter points for data (same color, no legend clutter)
         data_item = self.plot.plot(
@@ -342,14 +366,8 @@ class PlotService:
             self._mark_cell_plot_item(fit_item, cell)
         return True
 
-    def remove_cell_plot(self, cell: int, store):
-        cell_data = store.get(cell=cell)
-        plotItem = self.plot.getPlotItem()
-        target_names = set()
-        if cell_data:
-            target_names = self._cell_plot_names(cell_data)
-        items_to_remove = [
-            item for item in plotItem.items if getattr(item, "_rns_cell", None) == cell or item.name() in target_names
-        ]
-        for item in items_to_remove:
-            plotItem.removeItem(item)
+    def remove_cell_plot(self, cell: int) -> None:
+        plot_item = self.plot.getPlotItem()
+        for item in plot_item.listDataItems():
+            if getattr(item, "_rns_cell", None) == cell:
+                plot_item.removeItem(item)

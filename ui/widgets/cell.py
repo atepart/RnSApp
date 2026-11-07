@@ -1,6 +1,7 @@
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from domain.constants import ACTIVE_CELL_COLOR, ParamTableColumns
+from domain.constants import ParamTableColumns
+from ui.theme import APPEARANCES, Theme
 
 
 class CellWidget(QtWidgets.QGroupBox):
@@ -11,6 +12,7 @@ class CellWidget(QtWidgets.QGroupBox):
         self.app = app
         self._is_active = False
         self._is_dirty = False
+        self._active_color = APPEARANCES[Theme.DEFAULT].active_cell
         self.initUI()
 
     def initUI(self):
@@ -252,12 +254,15 @@ class CellWidget(QtWidgets.QGroupBox):
     def set_active(self, value: bool):
         self._is_active = bool(value)
         self._update_number_text()
-        if value:
-            # Pale light red/pink background for active cell
-            self.setStyleSheet(f"QGroupBox {{ background-color: {ACTIVE_CELL_COLOR}; }}")
-        else:
-            # Reset background when inactive
-            self.setStyleSheet("")
+        self._update_active_background()
+
+    def apply_theme(self, active_color: str) -> None:
+        self._active_color = active_color
+        self._update_active_background()
+
+    def _update_active_background(self) -> None:
+        active_style = f"QGroupBox {{ background-color: {self._active_color}; }}"
+        self.setStyleSheet(active_style if self._is_active else "")
 
     def set_dirty(self, value: bool):
         self._is_dirty = bool(value)

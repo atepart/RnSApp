@@ -3,7 +3,7 @@ import contextlib
 import numpy as np
 from PySide6 import QtWidgets
 
-from domain.constants import BLACK, RNS_ERROR_COLOR, WHITE, DataTableColumns, ParamTableColumns
+from domain.constants import DataTableColumns, ParamTableColumns
 from domain.errors import ListsNotSameLength
 from domain.utils import (
     calculate_drift,
@@ -43,7 +43,7 @@ class CalculationService:
 
     def calculate_results(self):
         self.has_invalid_approximation = False
-        self.param_table.color_all(background_color=WHITE, text_color=BLACK)
+        self.param_table.set_row_error(0, False)
         self.data_table.clear_calculations()
         if not self.calculate_rn05():
             return False
@@ -54,7 +54,7 @@ class CalculationService:
         if not self.calculate_error_params():
             return False
         if self.has_invalid_approximation:
-            self.param_table.color_all(background_color=RNS_ERROR_COLOR, text_color=WHITE)
+            self.param_table.set_row_error(0, True)
         return True
 
     def calculate_rn05(self):
@@ -175,9 +175,9 @@ class CalculationService:
         self.param_table.setItem(0, ParamTableColumns.RNS_ERROR.index, TableWidgetItem(str(rns_error)))
 
         for row in range(self.data_table.rowCount()):
-            self.data_table.color_row(row=row, background_color=WHITE, text_color=BLACK)
             rns_value = self.data_table.get_column_value(row, DataTableColumns.RNS)
             if not rns_value:
+                self.data_table.set_row_error(row, False)
                 continue
             # Keep absolute deviation in the table column for RnS error
             value = calculate_rns_error_per_sample(rns_i=rns_value, rns=rns)
@@ -188,10 +188,8 @@ class CalculationService:
                 rel_dev_percent = abs(rns_value - rns) / rns * 100
             except ZeroDivisionError:
                 rel_dev_percent = float("inf")
-            if rel_dev_percent > self.allowed_error_widget.value():
-                self.data_table.color_row(row=row, background_color=RNS_ERROR_COLOR, text_color=WHITE)
-            else:
-                self.data_table.color_row(row=row, background_color=WHITE, text_color=BLACK)
+            exceeds_limit = rel_dev_percent > self.allowed_error_widget.value()
+            self.data_table.set_row_error(row, exceeds_limit)
 
         drift = self.param_table.get_column_value(0, ParamTableColumns.DRIFT)
         drift_list_raw = [v for v in self.data_table.get_column_values(DataTableColumns.DRIFT) if v not in (None, "")]

@@ -4,16 +4,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-from pyqtgraph.exporters import ImageExporter
-from PySide6 import QtCore, QtTest, QtWidgets
+from pyqtgraph.exporters import ImageExporter, SVGExporter
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from domain.constants import DataTableColumns, ParamTableColumns
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.xlsx_io import XlsxCellIO
 from ui.app import RnSApp
+from ui.theme import THEME_SETTINGS_KEY, Theme
 from ui.widgets import TableWidgetItem
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 class RealUiWorkflowTests(unittest.TestCase):
@@ -139,6 +140,102 @@ class RealUiWorkflowTests(unittest.TestCase):
         intercept = params.get_column_value(0, ParamTableColumns.INTERCEPT)
         assert abs(slope - 5.46 / 115) < 1e-12
         assert abs(intercept - (0.295 - (5.46 / 115) * 3.75)) < 1e-12
+
+    def test_theme_switch_preserves_series_and_zoom(self) -> None:
+        window = self.window
+        table = window.data_table
+        original_palette = self.app.palette()
+        click = QtTest.QTest.mouseClick
+        left_button = QtCore.Qt.MouseButton.LeftButton
+        window._theme_actions[Theme.DARK].trigger()
+        diameter_col = DataTableColumns.DIAMETER.index
+        resistance_col = DataTableColumns.RESISTANCE.index
+        samples = zip((1, 2, 4, 8), (0.15, 0.2, 0.35, 0.48))
+        for row, (diameter, y) in enumerate(samples):
+            for col, value in ((diameter_col, diameter), (resistance_col, 1 / y**2)):
+                table.setCurrentCell(row, col)
+                table.editItem(table.item(row, col))
+                editors = table.findChildren(QtWidgets.QLineEdit)
+                editor = next(widget for widget in editors if widget.isVisible())
+                editor.selectAll()
+                QtTest.QTest.keyClicks(editor, str(value))
+                QtTest.QTest.keyClick(editor, QtCore.Qt.Key.Key_Return)
+                self.app.processEvents()
+                assert table.item(row, col).text() == str(value)
+        window._theme_actions[Theme.DEFAULT].trigger()
+        click(window.result_button, left_button)
+        cell = window.cell_widgets[0]
+        # A user can name a saved cell "Fit". It must not replace the current fit.
+        dialog = QtWidgets.QInputDialog
+        with mock.patch.object(dialog, "getText", return_value=("Fit", True)):
+            click(cell.writeButton, left_button)
+        cell.checkbox.click()
+        plot_item = window.plot.getPlotItem()
+        series = plot_item.listDataItems()
+        assert len(series) == 4
+        error_item = table.item(2, DataTableColumns.RNS_ERROR.index)
+        original_error = error_item.background().color()
+        normal_item = table.item(12, DataTableColumns.NUMBER.index)
+        original_dock_style = window.dock_manager.styleSheet()
+        original_style = self.app.style().name()
+        window.plot.setRange(xRange=(1, 6), yRange=(0.1, 0.5), padding=0)
+        initial_range = window.plot.viewRange()
+        axis = plot_item.getAxis("bottom")
+        label = axis.labelText
+
+        for theme in (Theme.DARK, Theme.LIGHT, Theme.DEFAULT):
+            window._theme_actions[theme].trigger()
+            self.app.processEvents()
+            assert window.plot.viewRange() == initial_range
+            assert plot_item.listDataItems() == series
+            assert axis.labelText == label
+            assert cell.checkbox.isChecked()
+            assert QtCore.QSettings().value(THEME_SETTINGS_KEY) == theme.value
+            background = window.plot.backgroundBrush().color()
+            legend_label = plot_item.legend.items[0][1]
+            legend_text = legend_label.item.document().begin().begin().fragment()
+            legend_color = legend_text.charFormat().foreground().color()
+            assert legend_color == axis.textPen().color()
+            assert (background.lightness() < 128) == (theme is Theme.DARK)
+            error_restored = error_item.background().color() == original_error
+            assert error_restored == (theme is Theme.DEFAULT)
+            if theme is not Theme.DEFAULT:
+                assert normal_item.background().style() == QtCore.Qt.BrushStyle.NoBrush
+                for item in series:
+                    pen = item.opts["pen"]
+                    color = pen.color() if pen else item.opts["symbolBrush"].color()
+                    assert (color.lightness() > 128) == (theme is Theme.DARK)
+            if theme is Theme.DARK:
+                png = ImageExporter(plot_item)
+                image = window.plot_service.export_visual(png, png.export, toBytes=True)
+                assert image.pixelColor(0, 0) == background
+                assert image.save(str(self.artifact_dir / "theme-dark-export.png"))
+                svg = SVGExporter(plot_item)
+                export = window.plot_service.export_visual
+                markup = export(svg, svg.export, toBytes=True)
+                assert f'fill="{background.name()}"'.encode() in markup
+            screenshot = self.artifact_dir / f"theme-{theme.value}.png"
+            assert window.grab().save(str(screenshot))
+
+        assert window.dock_manager.styleSheet() == original_dock_style
+        assert self.app.style().name() == original_style
+        assert self.app.palette() == original_palette
+        cell.checkbox.click()
+        assert plot_item.listDataItems() == series[:2]
+
+    def test_saved_theme_is_used_on_startup(self) -> None:
+        settings = QtCore.QSettings()
+        settings.setValue(THEME_SETTINGS_KEY, Theme.DARK.value)
+        reopened = RnSApp(repo=self.repo, excel_io=self.xlsx_io)
+        try:
+            dark_window = self.app.palette().color(QtGui.QPalette.ColorRole.Window)
+            assert dark_window.lightness() < 128
+            assert reopened._theme_actions[Theme.DARK].isChecked()
+            reopened.clean_all()
+            assert reopened.plot.backgroundBrush().color().lightness() < 128
+        finally:
+            reopened.close()
+            self.window.set_theme(Theme.DEFAULT)
 
     def test_identical_diameters_show_warning_and_allow_retry(self) -> None:
         data = self.window.data_table

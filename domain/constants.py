@@ -82,29 +82,5 @@ class ParamTableColumns(TableColumns, metaclass=TableColumnsMeta):
     S_REAL_CUSTOM3 = ("S-3 (μm²)", float, "s_real_custom3")
 
 
-PLOT_COLORS = [
-    "#3357FF",
-    "#FF3333",
-    "#33FF57",
-    "#FF33A1",
-    "#00FFFF",
-    "#FFFF33",
-    "#333333",
-    "#33A1FF",
-    "#F34949",
-    "#6AF16C",
-    "#E66BAD",
-    "#8CE8E8",
-    "#E0E05C",
-    "#666666",
-    "#05FFA2",
-    "#FF5B2E",
-]
-
-
-RNS_ERROR_COLOR = "#F56B6B"
-WHITE = "#FFFFFF"
-BLACK = "#000000"
 BLUE = "#1976D2"
 RED = "#E53935"
-ACTIVE_CELL_COLOR = "#FFE6EB"

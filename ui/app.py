@@ -6,7 +6,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtCore import QSettings
-from PySide6.QtGui import QAction, QDesktopServices, QIcon
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QIcon
 from PySide6.QtWidgets import QApplication
 from PySide6QtAds import CDockManager, CDockWidget, DockWidgetArea
 
@@ -17,7 +17,9 @@ from domain.ports import CellDataIO
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.template_io import load_template, save_template
 from infrastructure.xlsx_io import XlsxCellIO
+from ui import theme as appearance_settings
 from ui.plotting_service import PlotService
+from ui.theme import Theme
 from ui.update_dialogs import FetchReleasesWorker, ReleasePickerDialog
 from ui.widgets import CellWidget, DataTable, ParamTable
 
@@ -152,6 +154,7 @@ class RnSApp(QtWidgets.QMainWindow):
         self._configure_dock_manager_features()
 
         self.dock_manager = CDockManager(self)
+        self._native_dock_stylesheet = self.dock_manager.styleSheet()
 
         data_container = QtWidgets.QWidget(self)
         data_layout = QtWidgets.QVBoxLayout()
@@ -291,6 +294,20 @@ class RnSApp(QtWidgets.QMainWindow):
         dock_widgets_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         dock_widgets_button.setMenu(self.dock_widgets_menu)
         toolbar.addWidget(dock_widgets_button)
+        self.theme_button = QtWidgets.QToolButton(self)
+        self.theme_button.setText("Тема")
+        self.theme_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.theme_menu = QtWidgets.QMenu(self.theme_button)
+        self.theme_button.setMenu(self.theme_menu)
+        theme_group = QActionGroup(self.theme_menu)
+        self._theme_actions = {}
+        for theme, title in appearance_settings.THEME_TITLES.items():
+            action = self.theme_menu.addAction(title)
+            action.setCheckable(True)
+            theme_group.addAction(action)
+            action.triggered.connect(lambda _, selected=theme: self.set_theme(selected))
+            self._theme_actions[theme] = action
+        toolbar.addWidget(self.theme_button)
         self.sample_size_mode_button = QtWidgets.QToolButton(self)
         self.sample_size_mode_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         self.sample_size_mode_menu = QtWidgets.QMenu(self.sample_size_mode_button)
@@ -336,6 +353,24 @@ class RnSApp(QtWidgets.QMainWindow):
             self.restore_settings()
         with contextlib.suppress(Exception):
             self._clear_legacy_auto_hide_state()
+        self._apply_theme(appearance_settings.load_theme())
+
+    def set_theme(self, theme: Theme) -> None:
+        self._apply_theme(theme)
+        appearance_settings.save_theme(theme)
+
+    def _apply_theme(self, theme: Theme) -> None:
+        appearance = appearance_settings.APPEARANCES[theme]
+        appearance_settings.apply_application_theme(QApplication.instance(), theme)
+        original = self._native_dock_stylesheet
+        dock_style = appearance_settings.dock_stylesheet(theme, original)
+        self.dock_manager.setStyleSheet(dock_style)
+        self.data_table.apply_theme(appearance.table)
+        self.param_table.apply_theme(appearance.table)
+        for widget in self.cell_widgets:
+            widget.apply_theme(appearance.active_cell)
+        self.plot_service.apply_theme(appearance.plot)
+        self._theme_actions[theme].setChecked(True)
 
     def set_sample_size_input_mode(self, mode: str, save: bool = True) -> None:
         mode = mode if mode in ("diameter", "area") else "diameter"
@@ -911,7 +946,7 @@ class RnSApp(QtWidgets.QMainWindow):
         return self.plot_service.plot_cell(cell=cell, repo=self.repo)
 
     def remove_plot(self, cell: int):
-        return self.plot_service.remove_cell_plot(cell=cell, store=self.repo)
+        return self.plot_service.remove_cell_plot(cell)
 
     def prepare_plot(self):
         return self.plot_service.prepare_plot()
