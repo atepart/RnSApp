@@ -294,7 +294,7 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
                 continue
             value = self.item(row, column.index)
             try:
-                values.append(column.dtype(value.text()))
+                values.append(column.parse(value.text()))
             except (ValueError, AttributeError):
                 values.append("")
         return values
@@ -413,9 +413,19 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
                         if text in ("None", "none"):
                             value = ""
                         else:
-                            value = DataTableColumns.get_by_index(col).dtype(text) if text else ""
+                            value = self._dump_value(DataTableColumns.get_by_index(col), text)
                 data.append(InitialDataItem(value=value, row=row, col=col))
         return data
+
+    @staticmethod
+    def _dump_value(column: DataTableColumns, text: str) -> object:
+        """Typed cell value; unreadable text is kept as typed so recording a cell never fails on it."""
+        if not text:
+            return ""
+        try:
+            return column.parse(text)
+        except ValueError:
+            return text
 
     def load_data(self, data: List[InitialDataItem]):
         self.clear_all()

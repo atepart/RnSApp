@@ -39,7 +39,7 @@ class TableMixin:
 
     def get_column_value(self, row: int, column: TableColumns):
         try:
-            return column.dtype(self.item(row, column.index).text())
+            return column.parse(self.item(row, column.index).text())
         except (ValueError, AttributeError):
             return None
 
@@ -48,7 +48,7 @@ class TableMixin:
         for row in range(self.rowCount()):
             value = self.item(row, column.index)
             try:
-                values.append(column.dtype(value.text()))
+                values.append(column.parse(value.text()))
             except (ValueError, AttributeError):
                 values.append("")
         return values

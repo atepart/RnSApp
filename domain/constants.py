@@ -1,5 +1,7 @@
 from enum import Enum, EnumMeta
 
+from domain.decimal_input import normalize_decimal_text
+
 
 class TableColumnsMeta(EnumMeta):
     def __new__(mcs, cls, bases, classdict):
@@ -30,6 +32,12 @@ class TableColumns(Enum, metaclass=TableColumnsMeta):
     @property
     def slug(self):
         return self._slug
+
+    def parse(self, text: str) -> object:
+        """Typed value of a cell text; decimals accept ',' as well as '.'. Raises ValueError like ``dtype(text)``."""
+        if self.dtype is float:
+            text = normalize_decimal_text(text)
+        return self.dtype(text)
 
     @classmethod
     def get_all_names(cls):

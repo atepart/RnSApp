@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6QtAds import CDockManager, CDockWidget, DockWidgetArea
 
 from application.calculations import CalculationService
+from application.sample_inputs import check_sample_inputs, describe_invalid_inputs
 from application.version import REPO_SLUG, __version__
 from domain.constants import DataTableColumns, ParamTableColumns
 from domain.ports import CellDataIO
@@ -22,6 +23,7 @@ from ui.plotting_service import PlotService
 from ui.theme import Theme
 from ui.update_dialogs import FetchReleasesWorker, ReleasePickerDialog
 from ui.widgets import CellWidget, DataTable, ParamTable
+from ui.widgets.tables.sample_inputs import apply_input_corrections, read_sample_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -828,9 +830,11 @@ class RnSApp(QtWidgets.QMainWindow):
         return self.calc.calculate_rns_drift_square_per_sample()
 
     def calculate_results(self):
-        self.data_table.sync_sample_size_columns()
-        # Uncheck rows where Rn (Ω) is empty before calculations
+        # Uncheck rows where Rn (Ω) is empty before calculations; this also commits an open editor
         self.data_table.uncheck_rows_with_empty_rn()
+        if not self.prepare_sample_inputs():
+            return
+        self.data_table.sync_sample_size_columns()
         if not self.calc.calculate_results():
             return
         self.plot_current_data()
@@ -838,6 +842,15 @@ class RnSApp(QtWidgets.QMainWindow):
         with contextlib.suppress(Exception):
             if self.active_cell_index:
                 self._update_dirty_flag_for_cell(self.active_cell_index)
+
+    def prepare_sample_inputs(self) -> bool:
+        """Accept decimal commas in the typed sizes and Rn; refuse to calculate with unreadable numbers."""
+        report = check_sample_inputs(read_sample_inputs(self.data_table))
+        apply_input_corrections(self.data_table, report.corrections)
+        if report.is_valid:
+            return True
+        QtWidgets.QMessageBox.warning(self, "Некорректные данные", describe_invalid_inputs(report))
+        return False
 
     def plot_current_data(self):
         return self.plot_service.plot_current_data()

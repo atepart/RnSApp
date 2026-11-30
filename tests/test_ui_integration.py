@@ -265,6 +265,92 @@ class RealUiWorkflowTests(unittest.TestCase):
             QtTest.QTest.mouseClick(button, QtCore.Qt.MouseButton.LeftButton)
             assert warning.call_count == 1
 
+    def test_decimal_comma_rows_take_part_in_calculation(self) -> None:
+        data = self.window.data_table
+        resistance_col = DataTableColumns.RESISTANCE.index
+        diameters = ("1", "2,0", "4", "8,0")
+        for row, diameter in enumerate(diameters):
+            resistance = f"{1.0 / (0.05 * float(diameter.replace(',', '.')) + 0.1) ** 2:.12f}"
+            if row % 2:
+                resistance = resistance.replace(".", ",")
+            data.setItem(row, DataTableColumns.DIAMETER.index, TableWidgetItem(diameter))
+            data.setItem(row, resistance_col, TableWidgetItem(resistance))
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+            QtTest.QTest.mouseClick(self.window.result_button, QtCore.Qt.MouseButton.LeftButton)
+        assert warning.call_count == 0
+        assert data.item(1, DataTableColumns.DIAMETER.index).text() == "2.0"
+        assert "," not in data.item(3, resistance_col).text()
+        for row in range(len(diameters)):
+            assert data.item(row, DataTableColumns.RN_SQRT.index).text()
+            assert data.item(row, DataTableColumns.RNS.index).text()
+        params = self.window.param_table
+        assert abs(params.get_column_value(0, ParamTableColumns.SLOPE) - 0.05) < 1e-9
+        assert abs(params.get_column_value(0, ParamTableColumns.INTERCEPT) - 0.1) < 1e-9
+
+    def test_decimal_comma_in_area_mode_updates_diameter(self) -> None:
+        data = self.window.data_table
+        self.window.set_sample_size_input_mode("area", save=False)
+        for row, (area, resistance) in enumerate((("0,785398", "16"), ("3,141593", "6.25"))):
+            data.setItem(row, DataTableColumns.SAMPLE_AREA.index, TableWidgetItem(area))
+            data.setItem(row, DataTableColumns.RESISTANCE.index, TableWidgetItem(resistance))
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+            QtTest.QTest.mouseClick(self.window.result_button, QtCore.Qt.MouseButton.LeftButton)
+        assert warning.call_count == 0
+        assert data.item(0, DataTableColumns.SAMPLE_AREA.index).text() == "0.785398"
+        assert abs(float(data.item(1, DataTableColumns.DIAMETER.index).text()) - 2.0) < 1e-5
+
+    def test_unreadable_numbers_stop_calculation_with_sample_numbers(self) -> None:
+        data = self.window.data_table
+        rows = (("1", "16"), ("2,5,0", "9"), ("3", "4"), ("4", "1.2,3"))
+        for row, (diameter, resistance) in enumerate(rows):
+            data.setItem(row, DataTableColumns.DIAMETER.index, TableWidgetItem(diameter))
+            data.setItem(row, DataTableColumns.RESISTANCE.index, TableWidgetItem(resistance))
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+            QtTest.QTest.mouseClick(self.window.result_button, QtCore.Qt.MouseButton.LeftButton)
+        assert warning.call_count == 1
+        assert warning.call_args.args[2] == "Проверьте диаметр образца 2\nПроверьте сопротивление образца 4"
+        assert self.window.param_table.get_column_value(0, ParamTableColumns.SLOPE) is None
+        assert data.get_column_value(0, DataTableColumns.RN_SQRT) is None
+
+    def _calculate_three_samples(self) -> None:
+        data = self.window.data_table
+        for row, (diameter, resistance) in enumerate((("1", "16"), ("2", "6.25"), ("4", "2.5"))):
+            data.setItem(row, DataTableColumns.DIAMETER.index, TableWidgetItem(diameter))
+            data.setItem(row, DataTableColumns.RESISTANCE.index, TableWidgetItem(resistance))
+        with mock.patch.object(QtWidgets.QMessageBox, "warning") as warning:
+            QtTest.QTest.mouseClick(self.window.result_button, QtCore.Qt.MouseButton.LeftButton)
+        assert warning.call_count == 0
+
+    def test_cell_records_decimal_comma_typed_after_calculation(self) -> None:
+        self._calculate_three_samples()
+        data = self.window.data_table
+        data.setItem(2, DataTableColumns.RESISTANCE.index, TableWidgetItem("2,5"))
+        cell = self.window.cell_widgets[0]
+        with (
+            mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=("A", True)),
+            mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
+        ):
+            QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
+        assert warning.call_count == 0
+        assert self.repo.get(cell=1) is not None
+        assert data.item(2, DataTableColumns.RESISTANCE.index).text() == "2.5"
+        assert not cell.writeButton.isVisible()
+
+    def test_cell_write_refuses_unreadable_number_typed_after_calculation(self) -> None:
+        self._calculate_three_samples()
+        self.window.data_table.setItem(1, DataTableColumns.DIAMETER.index, TableWidgetItem("2,,0"))
+        cell = self.window.cell_widgets[0]
+        with (
+            mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=("A", True)) as get_text,
+            mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
+        ):
+            QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
+        assert warning.call_count == 1
+        assert warning.call_args.args[2] == "Проверьте диаметр образца 2"
+        get_text.assert_not_called()
+        assert self.repo.get(cell=1) is None
+        assert cell.writeButton.isVisible()
+
 
 if __name__ == "__main__":
     unittest.main()

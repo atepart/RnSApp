@@ -72,6 +72,8 @@ class CellWidget(QtWidgets.QGroupBox):
                 self, "Нет рассчитанных данных!", "Сперва нужно занести данные и сделать расчет, после записывать!"
             )
             return
+        if not self.app.prepare_sample_inputs():
+            return
         name, ok = QtWidgets.QInputDialog.getText(self, "Запись", "Введите уникальное имя:")
         if ok and name:
             if self.app.repo.__iter__() and any(it.name == name and it.cell != self.index for it in self.app.repo):
@@ -165,6 +167,8 @@ class CellWidget(QtWidgets.QGroupBox):
                     del blocker
 
     def openRewriteDataDialog(self):
+        if not self.app.prepare_sample_inputs():
+            return
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Перезапись данных")
         dialog.setLayout(QtWidgets.QVBoxLayout())
