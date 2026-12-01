@@ -35,6 +35,10 @@ from infrastructure.xlsx_sample_drift import (
     write_sample_drift_row,
 )
 
+# Size of the chart on a cell sheet, in columns and rows from its top-left corner (L-Q x 4-22 in release 111).
+CHART_WIDTH_COLUMNS = 6
+CHART_HEIGHT_ROWS = 19
+
 
 def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]], columns: int = CELLS_PER_ROW):
     """Export the cell summary to the first sheet (visual aid), `columns` cells per row like the «Запись» grid."""
@@ -652,11 +656,16 @@ class XlsxCellIO(CellDataIO):
                         except Exception:
                             pass
 
-                # Place chart under the results table and stretch to Q21
+                # Place chart under the results table; its size follows the start, not a fixed column
                 chart_anchor_row = 4
                 chart_anchor_col = results_start_col
                 start_marker = AnchorMarker(col=chart_anchor_col - 1, colOff=0, row=chart_anchor_row - 1, rowOff=0)
-                end_marker = AnchorMarker(col=18 - 1, row=23 - 1, colOff=0, rowOff=0)  # bottom-right at Q21
+                end_marker = AnchorMarker(
+                    col=start_marker.col + CHART_WIDTH_COLUMNS,
+                    row=start_marker.row + CHART_HEIGHT_ROWS,
+                    colOff=0,
+                    rowOff=0,
+                )
                 chart.anchor = TwoCellAnchor(_from=start_marker, to=end_marker, editAs="twoCell")
                 ws.add_chart(chart)
             except Exception:

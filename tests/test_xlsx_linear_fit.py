@@ -76,6 +76,17 @@ class XlsxLinearFitTests(unittest.TestCase):
             assert sheet._charts[0].series[0].xVal.numRef.f.endswith("$D$2:$D$5")
             assert not any(dim.hidden for dim in sheet.column_dimensions.values())
 
+    def test_chart_keeps_its_size_under_the_results(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "chart.xlsx"
+            XlsxCellIO().save(str(output), [("Cell 1", "Ordinary", "")], self.repo_with_cell())
+            sheet = openpyxl.load_workbook(output).worksheets[1]
+            headers = {cell.value: cell.column for cell in sheet[1] if cell.value}
+            anchor = sheet._charts[0].anchor
+            assert anchor._from.col == headers[ParamTableColumns.SLOPE.name] - 1
+            assert anchor.to.col - anchor._from.col == 6  # L-Q in release 111
+            assert anchor.to.row - anchor._from.row == 19
+
     def test_final_ui_row_is_in_formulas_and_chart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "last-row.xlsx"
