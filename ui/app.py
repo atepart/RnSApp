@@ -20,6 +20,7 @@ from infrastructure.template_io import load_template, save_template
 from infrastructure.xlsx_io import XlsxCellIO
 from ui import theme as appearance_settings
 from ui.plotting_service import PlotService
+from ui.scale_menu import ScaleController
 from ui.theme import Theme
 from ui.update_dialogs import FetchReleasesWorker, ReleasePickerDialog
 from ui.widgets import CellGrid, CellWidget, DataTable, ParamTable
@@ -40,6 +41,8 @@ class RnSApp(QtWidgets.QMainWindow):
         self._update_spinner = None
 
         self.setWindowIcon(QIcon("./assets/rns-logo-alt.ico"))
+        # Interface scale (#19): the saved preset sets the application font before the widgets are built.
+        self.scale_controller = ScaleController(self)
         # Табличка с данными без заголовка-лейбла
         self.data_table = DataTable(rows=80)
 
@@ -278,34 +281,9 @@ class RnSApp(QtWidgets.QMainWindow):
         with contextlib.suppress(Exception):
             self.default_dock_state = self.dock_manager.saveState()
 
-        # Top toolbar with action to restore default layout
+        # Top toolbar: functional buttons first, layout and appearance last (#19)
         toolbar = QtWidgets.QToolBar("Вид")
         self.addToolBar(toolbar)
-        act_restore = QAction("Восстановить виджеты", self)
-        act_restore.setToolTip("Построить расположение панелей по умолчанию")
-        act_restore.triggered.connect(self.restore_default_layout)
-        toolbar.addAction(act_restore)
-        self.dock_widgets_menu = QtWidgets.QMenu("Виджеты", self)
-        self.dock_widgets_menu.aboutToShow.connect(self._refresh_dock_widgets_menu)
-        dock_widgets_button = QtWidgets.QToolButton(self)
-        dock_widgets_button.setText("Виджеты")
-        dock_widgets_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
-        dock_widgets_button.setMenu(self.dock_widgets_menu)
-        toolbar.addWidget(dock_widgets_button)
-        self.theme_button = QtWidgets.QToolButton(self)
-        self.theme_button.setText("Тема")
-        self.theme_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.theme_menu = QtWidgets.QMenu(self.theme_button)
-        self.theme_button.setMenu(self.theme_menu)
-        theme_group = QActionGroup(self.theme_menu)
-        self._theme_actions = {}
-        for theme, title in appearance_settings.THEME_TITLES.items():
-            action = self.theme_menu.addAction(title)
-            action.setCheckable(True)
-            theme_group.addAction(action)
-            action.triggered.connect(lambda _, selected=theme: self.set_theme(selected))
-            self._theme_actions[theme] = action
-        toolbar.addWidget(self.theme_button)
         self.sample_size_mode_button = QtWidgets.QToolButton(self)
         self.sample_size_mode_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         self.sample_size_mode_menu = QtWidgets.QMenu(self.sample_size_mode_button)
@@ -320,6 +298,32 @@ class RnSApp(QtWidgets.QMainWindow):
         act_create_template.setToolTip("Сохранить шаблон с именами, диаметрами и площадями")
         act_create_template.triggered.connect(self.create_template)
         toolbar.addAction(act_create_template)
+        act_restore = QAction("Восстановить виджеты", self)
+        act_restore.setToolTip("Построить расположение панелей по умолчанию")
+        act_restore.triggered.connect(self.restore_default_layout)
+        toolbar.addAction(act_restore)
+        self.dock_widgets_menu = QtWidgets.QMenu("Виджеты", self)
+        self.dock_widgets_menu.aboutToShow.connect(self._refresh_dock_widgets_menu)
+        dock_widgets_button = QtWidgets.QToolButton(self)
+        dock_widgets_button.setText("Виджеты")
+        dock_widgets_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        dock_widgets_button.setMenu(self.dock_widgets_menu)
+        toolbar.addWidget(dock_widgets_button)
+        toolbar.addWidget(self.scale_controller.button)
+        self.theme_button = QtWidgets.QToolButton(self)
+        self.theme_button.setText("Тема")
+        self.theme_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.theme_menu = QtWidgets.QMenu(self.theme_button)
+        self.theme_button.setMenu(self.theme_menu)
+        theme_group = QActionGroup(self.theme_menu)
+        self._theme_actions = {}
+        for theme, title in appearance_settings.THEME_TITLES.items():
+            action = self.theme_menu.addAction(title)
+            action.setCheckable(True)
+            theme_group.addAction(action)
+            action.triggered.connect(lambda _, selected=theme: self.set_theme(selected))
+            self._theme_actions[theme] = action
+        toolbar.addWidget(self.theme_button)
 
         # Menu: Help
         help_menu = self.menuBar().addMenu("Справка")
@@ -345,6 +349,7 @@ class RnSApp(QtWidgets.QMainWindow):
         )
         self.plot_service = PlotService(self.plot, self.data_table, self.param_table)
         self.plot_service.prepare_plot()
+        self.scale_controller.set_targets({"tables": (self.data_table, self.param_table), "plot": (self.plot_service,)})
 
         # Restore persisted layout and geometry if available
         with contextlib.suppress(Exception):
@@ -365,6 +370,8 @@ class RnSApp(QtWidgets.QMainWindow):
     def _apply_theme(self, theme: Theme) -> None:
         appearance = appearance_settings.APPEARANCES[theme]
         appearance_settings.apply_application_theme(QApplication.instance(), theme)
+        # setStyle restores the platform's class fonts: scale them and the areas again (#19).
+        self.scale_controller.apply()
         original = self._native_dock_stylesheet
         dock_style = appearance_settings.dock_stylesheet(theme, original)
         self.dock_manager.setStyleSheet(dock_style)

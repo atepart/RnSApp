@@ -92,6 +92,10 @@ class ParamTable(TableMixin, QtWidgets.QTableWidget):
         super().apply_theme(colors)
         self._update_table_height()
 
+    def _fit_columns_to_text(self) -> None:
+        self._apply_initial_column_widths()
+        self._update_table_height()
+
     def _update_table_height(self) -> None:
         scrollbar = self.horizontalScrollBar()
         hint = QtWidgets.QStyle.StyleHint.SH_ScrollBar_Transient

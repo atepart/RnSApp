@@ -10,6 +10,7 @@ from domain.constants import DataTableColumns, ParamTableColumns
 from domain.errors import ListsNotSameLength
 from domain.utils import drop_nans, linear
 from ui.theme import APPEARANCES, PlotColors, Theme
+from ui.ui_scale import scale_css_size
 
 SCREEN_AXIS_LABEL_SIZE = "20px"
 SCREEN_TICK_FONT_SIZE = 12
@@ -18,6 +19,9 @@ EXPORT_AXIS_LABEL_SIZE = "30px"
 EXPORT_TICK_FONT_SIZE = 18
 EXPORT_LEGEND_TEXT_SIZE = "26pt"
 EXPORT_SOURCE_BOTTOM_PADDING = 14.0
+# pyqtgraph's initial tick-text size of an axis; it only grows while ticks are drawn.
+AXIS_INITIAL_TEXT_SIZE = (30, 18)
+QT_DOCUMENT_MARGIN = 4.0
 
 
 class StyledExportDialog(pg_export_dialog.ExportDialog):
@@ -44,12 +48,28 @@ class StyledExportDialog(pg_export_dialog.ExportDialog):
         exporter._rns_export_style_wrapped = True
 
 
+def fit_vertical_axis_label(axis: pg.AxisItem) -> None:
+    """Keep a large rotated axis label clear of the tick values.
+
+    pyqtgraph reserves 0.8 of the label's height and draws the label 5 px outside the axis, so from
+    about 30 px the text runs into the ticks. A document margin m widens the reserved space by 1.6·m
+    and moves the text by m: the overlap 0.2·h − 5 is closed once m ≥ (0.2·h − 5) / 0.6.
+    """
+    document = axis.label.document()
+    document.setDocumentMargin(0)
+    text_height = axis.label.boundingRect().height()
+    document.setDocumentMargin(max(QT_DOCUMENT_MARGIN, (0.2 * text_height - 5) / 0.6 + 2))
+    axis.setStyle()  # recompute the reserved width
+
+
 class PlotService:
     def __init__(self, plot_widget, data_table, param_table) -> None:
         self.plot = plot_widget
         self.data_table = data_table
         self.param_table = param_table
         self.colors = APPEARANCES[Theme.DEFAULT].plot
+        # Interface scale of the plot texts on screen (#19); the export profile stays fixed.
+        self.text_scale = 1.0
 
     @staticmethod
     def _mark_cell_plot_item(plot_item, cell: int):
@@ -64,12 +84,31 @@ class PlotService:
         if plot_item.legend is None:
             self.plot.addLegend()
         self.apply_theme(self.colors)
-        self.apply_font_profile(
-            axis_label_size=SCREEN_AXIS_LABEL_SIZE,
-            tick_font_size=SCREEN_TICK_FONT_SIZE,
-            legend_text_size=SCREEN_LEGEND_TEXT_SIZE,
-        )
+        self.apply_font_profile(**self.screen_font_profile())
         self.configure_export_dialog()
+
+    def screen_font_profile(self) -> dict[str, str | int]:
+        """The on-screen axis label, tick and legend sizes at the current text scale."""
+        return {
+            "axis_label_size": scale_css_size(SCREEN_AXIS_LABEL_SIZE, self.text_scale),
+            "tick_font_size": round(SCREEN_TICK_FONT_SIZE * self.text_scale),
+            "legend_text_size": scale_css_size(SCREEN_LEGEND_TEXT_SIZE, self.text_scale),
+        }
+
+    def set_text_scale(self, factor: float) -> None:
+        """Axis labels, ticks and legend at *factor* × the screen profile (#19); data and view stay."""
+        self.text_scale = factor
+        self._release_axis_sizes()
+        self.apply_font_profile(**self.screen_font_profile())
+
+    def _release_axis_sizes(self) -> None:
+        """Let the axes size themselves for new fonts: an export pins them, and tick text only grows."""
+        plot_item = self.plot.getPlotItem()
+        left, bottom = plot_item.getAxis("left"), plot_item.getAxis("bottom")
+        for axis in (left, bottom):
+            axis.textWidth, axis.textHeight = AXIS_INITIAL_TEXT_SIZE
+        left.setWidth(None)
+        bottom.setHeight(None)
 
     def configure_export_dialog(self) -> None:
         scene = self.plot.scene()
@@ -91,6 +130,8 @@ class PlotService:
             tick_font = QtGui.QFont(axis.style.get("tickFont") or QtGui.QFont())
             tick_font.setPointSize(tick_font_size)
             axis.setTickFont(tick_font)
+            if name == "left":
+                fit_vertical_axis_label(axis)
 
         if plot_item.legend is not None:
             plot_item.legend.setLabelTextSize(legend_text_size)
@@ -154,6 +195,7 @@ class PlotService:
                 )
                 axis.setTickFont(state["tick_font"])
                 if name == "left":
+                    fit_vertical_axis_label(axis)
                     axis.setWidth(state["size"])
                 else:
                     axis.setHeight(state["size"])

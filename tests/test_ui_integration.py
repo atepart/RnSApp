@@ -5,13 +5,16 @@ from pathlib import Path
 from unittest import mock
 
 import openpyxl
+from pyqtgraph import AxisItem
 from pyqtgraph.exporters import ImageExporter, SVGExporter
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
 from domain.constants import DataTableColumns, ParamTableColumns
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.xlsx_io import XlsxCellIO
+from ui import ui_scale
 from ui.app import RnSApp
+from ui.plotting_service import SCREEN_AXIS_LABEL_SIZE, SCREEN_LEGEND_TEXT_SIZE
 from ui.theme import APPEARANCES, THEME_SETTINGS_KEY, Theme
 from ui.widgets import TableWidgetItem
 
@@ -464,6 +467,218 @@ class RealUiWorkflowTests(unittest.TestCase):
         finally:
             reopened.close()
             reopened.deleteLater()
+
+    # ----- Toolbar order and interface scale (#19) -----
+
+    def _toolbar_texts(self) -> list[str]:
+        toolbar = next(bar for bar in self.window.findChildren(QtWidgets.QToolBar) if bar.windowTitle() == "Вид")
+        return [
+            toolbar.widgetForAction(action).text()
+            for action in toolbar.actions()
+            if action.isVisible() and not action.isSeparator()
+        ]
+
+    def _scale_action(self, text: str, menu: QtWidgets.QMenu | None = None) -> QtGui.QAction:
+        menu = menu if menu is not None else self.window.scale_controller.menu
+        return next(action for action in menu.actions() if action.text() == text)
+
+    def _restore_normal_scale(self) -> None:
+        """Fonts are process-wide: leave the next tests at «Обычный» with every area at 100 %."""
+        controller = self.window.scale_controller
+        for area in ui_scale.UI_SCALE_AREAS:
+            controller.set_area(area, 1.0)
+        controller.set_preset(ui_scale.DEFAULT_UI_SCALE)
+        controller.apply()
+        self.app.processEvents()
+        assert QtWidgets.QApplication.font().pointSizeF() == ui_scale.base_point_size()
+
+    def test_toolbar_puts_functional_buttons_first_and_appearance_last(self) -> None:
+        assert self._toolbar_texts() == [
+            "Ввод: Диаметр",
+            "Создать шаблон",
+            "Восстановить виджеты",
+            "Виджеты",
+            "Масштаб",
+            "Тема",
+        ]
+        controller = self.window.scale_controller
+        assert controller.button.menu() is controller.menu
+        assert controller.button.popupMode() == QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup
+        entries = [action.text() for action in controller.menu.actions() if not action.isSeparator()]
+        assert entries == [
+            "Мелкий (90%)",
+            "Обычный (100%)",
+            "Крупный (125%)",
+            "Максимальный (150%)",
+            "Крупнее",
+            "Мельче",
+            "Обычный размер",
+            "Таблицы",
+            "График",
+        ]
+        for area in ("Таблицы", "График"):
+            factors = [action.text() for action in self._scale_action(area).menu().actions()]
+            assert factors == ["100%", "125%", "150%", "175%", "200%"]
+        assert controller.menu.preset_actions["normal"].isChecked()
+
+    def test_scale_preset_resizes_fonts_is_saved_and_ctrl_0_restores(self) -> None:
+        controller = self.window.scale_controller
+        base = ui_scale.base_point_size()
+        button_size = controller.button.font().pointSizeF()
+        assert QtWidgets.QApplication.font().pointSizeF() == base
+        larger = self._scale_action("Крупнее")
+        smaller = self._scale_action("Мельче")
+        normal = self._scale_action("Обычный размер")
+        try:
+            self._scale_action("Крупный (125%)").trigger()
+            self.app.processEvents()
+            assert QtWidgets.QApplication.font().pointSizeF() == round(base * 1.25, 1)
+            assert controller.button.font().pointSizeF() > button_size
+            assert controller.scale.preset == "large"
+            assert controller.menu.preset_actions["large"].isChecked()
+            assert QtCore.QSettings().value(ui_scale.SETTINGS_PRESET_KEY) == "large"
+
+            application_shortcut = QtCore.Qt.ShortcutContext.ApplicationShortcut
+            for action, keys in ((larger, ("Ctrl+=", "Ctrl++")), (smaller, ("Ctrl+-",)), (normal, ("Ctrl+0",))):
+                assert action.shortcuts() == [QtGui.QKeySequence(key) for key in keys]
+                assert action.shortcutContext() == application_shortcut
+                assert action in self.window.actions()
+            normal.trigger()
+            self.app.processEvents()
+            assert QtWidgets.QApplication.font().pointSizeF() == base
+            assert controller.button.font().pointSizeF() == button_size
+            assert QtCore.QSettings().value(ui_scale.SETTINGS_PRESET_KEY) == "normal"
+            assert controller.menu.preset_actions["normal"].isChecked()
+
+            for _ in range(3):
+                larger.trigger()
+            assert controller.scale.preset == "max"
+            assert QtWidgets.QApplication.font().pointSizeF() == round(base * 1.5, 1)
+            smaller.trigger()
+            assert controller.scale.preset == "large"
+        finally:
+            self._restore_normal_scale()
+        assert controller.button.font().pointSizeF() == button_size
+
+    def test_theme_switch_keeps_interface_scale(self) -> None:
+        controller = self.window.scale_controller
+        base = ui_scale.base_point_size()
+        tool_button_base = ui_scale.base_class_point_sizes().get("QToolButton", base)
+        try:
+            self._scale_action("Крупный (125%)").trigger()
+            self.app.processEvents()
+            button_size = controller.button.font().pointSizeF()
+            for theme in (Theme.DARK, Theme.LIGHT, Theme.DEFAULT):
+                self.window._theme_actions[theme].trigger()
+                self.app.processEvents()
+                assert QtWidgets.QApplication.font().pointSizeF() == round(base * 1.25, 1)
+                assert QtWidgets.QApplication.font("QToolButton").pointSizeF() == round(tool_button_base * 1.25, 1)
+                assert controller.button.font().pointSizeF() == button_size
+                assert controller.scale.preset == "large"
+                assert controller.menu.preset_actions["large"].isChecked()
+        finally:
+            self.window.set_theme(Theme.DEFAULT)
+            self._restore_normal_scale()
+
+    def test_plot_area_scale_enlarges_axis_labels_and_keeps_the_view(self) -> None:
+        plot_item = self.window.plot.getPlotItem()
+        axis = plot_item.getAxis("bottom")
+        label = axis.labelText
+        assert axis.labelStyle["font-size"] == SCREEN_AXIS_LABEL_SIZE
+        tick_size = axis.style["tickFont"].pointSize()
+        table_size = self.window.data_table.font().pointSizeF()
+        self.window.plot.setRange(xRange=(1, 6), yRange=(0.1, 0.5), padding=0)
+        view = self.window.plot.viewRange()
+        try:
+            self._scale_action("150%", self._scale_action("График").menu()).trigger()
+            self.app.processEvents()
+            assert axis.labelStyle["font-size"] == ui_scale.scale_css_size(SCREEN_AXIS_LABEL_SIZE, 1.5)
+            assert axis.style["tickFont"].pointSize() == round(tick_size * 1.5)
+            assert plot_item.legend.labelTextSize() == ui_scale.scale_css_size(SCREEN_LEGEND_TEXT_SIZE, 1.5)
+            assert axis.labelText == label
+            assert self.window.plot.viewRange() == view
+            assert self.window.data_table.font().pointSizeF() == table_size
+            assert float(QtCore.QSettings().value(ui_scale.SETTINGS_AREA_KEY.format("plot"))) == 1.5
+            assert self.window.scale_controller.menu.area_actions[("plot", 1.5)].isChecked()
+
+            # The area factor works on top of the preset and survives «Очистить таблицы».
+            self._scale_action("Крупный (125%)").trigger()
+            expected = ui_scale.scale_css_size(SCREEN_AXIS_LABEL_SIZE, 1.25 * 1.5)
+            assert axis.labelStyle["font-size"] == expected
+            self.window.clean_all()
+            self.app.processEvents()
+            assert axis.labelStyle["font-size"] == expected
+        finally:
+            self._restore_normal_scale()
+        assert axis.labelStyle["font-size"] == SCREEN_AXIS_LABEL_SIZE
+        assert axis.style["tickFont"].pointSize() == tick_size
+
+    def test_tables_area_scale_enlarges_cells_and_keeps_a_bold_header(self) -> None:
+        data, params = self.window.data_table, self.window.param_table
+        header = data.horizontalHeader()
+        name_column = DataTableColumns.NAME.index
+        name_width = dict(type(data).FIXED_COLUMN_WIDTHS)[DataTableColumns.NAME]
+        assert data.columnWidth(name_column) == name_width
+        params_height = params.maximumHeight()
+        try:
+            self._scale_action("200%", self._scale_action("Таблицы").menu()).trigger()
+            self.app.processEvents()
+            assert data.font().pointSizeF() == round(ui_scale.natural_point_size(data) * 2, 1)
+            assert params.font().pointSizeF() == round(ui_scale.natural_point_size(params) * 2, 1)
+            assert header.font().bold()
+            assert header.viewport().font().bold()  # sections are painted with the viewport's font
+            assert header.font().pointSizeF() == round(ui_scale.natural_point_size(header) * 2, 1)
+            assert data.rowHeight(0) >= QtGui.QFontMetrics(data.font()).height()
+            assert data.columnWidth(name_column) == name_width * 2
+            assert params.maximumHeight() > params_height
+            assert self.window.plot.getPlotItem().getAxis("bottom").labelStyle["font-size"] == SCREEN_AXIS_LABEL_SIZE
+        finally:
+            self._restore_normal_scale()
+        assert data.font().pointSizeF() == round(ui_scale.natural_point_size(data), 1)
+        assert header.font().bold()
+        assert header.viewport().font().bold()
+        assert data.columnWidth(name_column) == name_width
+
+    def test_saved_scale_is_applied_on_startup(self) -> None:
+        settings = QtCore.QSettings()
+        settings.setValue(ui_scale.SETTINGS_PRESET_KEY, "large")
+        settings.setValue(ui_scale.SETTINGS_AREA_KEY.format("plot"), 1.5)
+        reopened = RnSApp(repo=self.repo, excel_io=self.xlsx_io)
+        try:
+            assert QtWidgets.QApplication.font().pointSizeF() == round(ui_scale.base_point_size() * 1.25, 1)
+            assert reopened.scale_controller.menu.preset_actions["large"].isChecked()
+            assert reopened.scale_controller.menu.area_actions[("plot", 1.5)].isChecked()
+            axis = reopened.plot.getPlotItem().getAxis("bottom")
+            assert axis.labelStyle["font-size"] == ui_scale.scale_css_size(SCREEN_AXIS_LABEL_SIZE, 1.25 * 1.5)
+        finally:
+            reopened.close()
+            reopened.deleteLater()
+            self._restore_normal_scale()
+
+    @staticmethod
+    def _axis_label_fits(axis: AxisItem) -> bool:
+        """The rotated label ends inside the 0.8 of its height pyqtgraph reserves (it starts 5 px outside)."""
+        margin = axis.label.document().documentMargin()
+        height = axis.label.boundingRect().height()
+        return -5 + margin + (height - 2 * margin) <= 0.8 * height + 0.5
+
+    def test_large_plot_label_keeps_clear_of_ticks_and_follows_scale_after_export(self) -> None:
+        plot_service = self.window.plot_service
+        axis = self.window.plot.getPlotItem().getAxis("left")
+        controller = self.window.scale_controller
+        try:
+            with plot_service.export_font_profile():
+                self.app.processEvents()
+            width_after_export = axis.width()
+            controller.set_preset("max")
+            controller.set_area("plot", 2.0)
+            self.app.processEvents()
+            assert self._axis_label_fits(axis)
+            assert axis.fixedWidth is None
+            assert axis.width() > width_after_export
+        finally:
+            self._restore_normal_scale()
+        assert self._axis_label_fits(axis)
 
 
 if __name__ == "__main__":

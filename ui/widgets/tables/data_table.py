@@ -50,6 +50,14 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
         DataTableColumns.SQUARE,
         DataTableColumns.RN_SQRT,
     )
+    # Interactive columns with a fixed width at the normal text size; the interface scale widens them (#19).
+    FIXED_COLUMN_WIDTHS = (
+        (DataTableColumns.NAME, 160),
+        (DataTableColumns.RESISTANCE, 160),
+        (DataTableColumns.RNS, 100),
+        (DataTableColumns.RN_SQRT, 100),
+        (DataTableColumns.SAMPLE_AREA, 160),
+    )
 
     def __init__(self, rows) -> None:
         super(DataTable, self).__init__(rows, len(DataTableColumns.get_all_names()))
@@ -64,11 +72,7 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
             pass
         self.horizontalHeader().setDefaultAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.setHorizontalHeaderLabels(DataTableColumns.get_all_names())
-        self.setColumnWidth(DataTableColumns.NAME.index, 160)
-        self.setColumnWidth(DataTableColumns.RESISTANCE.index, 160)
-        self.setColumnWidth(DataTableColumns.RNS.index, 100)
-        self.setColumnWidth(DataTableColumns.RN_SQRT.index, 100)
-        self.setColumnWidth(DataTableColumns.SAMPLE_AREA.index, 160)
+        self._fit_columns_to_text()
 
         self.header.setSectionResizeMode(DataTableColumns.NUMBER.index, QHeaderView.ResizeMode.ResizeToContents)
         self.header.setSectionResizeMode(DataTableColumns.SELECT.index, QHeaderView.ResizeMode.ResizeToContents)
@@ -336,6 +340,10 @@ class DataTable(TableMixin, QtWidgets.QTableWidget):
             self.setItem(row, DataTableColumns.RESISTANCE.index, TableWidgetItem(""))
             self.setItem(row, DataTableColumns.RN_SQRT.index, TableWidgetItem(""))
             self.setItem(row, DataTableColumns.SQUARE.index, TableWidgetItem(""))
+
+    def _fit_columns_to_text(self) -> None:
+        for column, width in self.FIXED_COLUMN_WIDTHS:
+            self.setColumnWidth(column.index, round(width * self._text_scale))
 
     def set_sample_size_input_mode(self, mode: str):
         if mode not in ("diameter", "area"):
