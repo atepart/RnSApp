@@ -14,6 +14,7 @@ from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
 from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 
+from domain.cell_layout import CELLS_PER_ROW, split_into_rows
 from domain.constants import BLUE, RED, DataTableColumns, ParamTableColumns
 from domain.models import InitialDataItem, InitialDataItemList
 from domain.ports import CellDataIO, CellRepository
@@ -27,15 +28,20 @@ from domain.utils import (
     drop_nans,
     linear_fit,
 )
+from infrastructure.xlsx_sample_drift import (
+    SAMPLE_DRIFT_HEADERS,
+    SampleDriftRefs,
+    write_sample_drift_header,
+    write_sample_drift_row,
+)
 
 
-def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]]):
-    """Export the 4x4 grid of cell summary to the first sheet (visual aid)."""
+def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]], columns: int = CELLS_PER_ROW):
+    """Export the cell summary to the first sheet (visual aid), `columns` cells per row like the «Запись» grid."""
     init_data = list(cell_grid_values)
     row_group_size = max((len(item) for item in init_data), default=3)
     output = []
-    blocks = [init_data[i : i + 4] for i in range(0, len(init_data), 4)]
-    for block in blocks:
+    for block in split_into_rows(init_data, columns):
         block_transposed = list(map(list, zip(*block)))
         output.extend(block_transposed)
 
@@ -232,6 +238,8 @@ class XlsxCellIO(CellDataIO):
                 hcell.font = Font(bold=True)
                 hcell.border = Border(bottom=Side(style="medium"))
                 hcell.alignment = Alignment(horizontal="center", vertical="center")
+            sample_drift_col = len(export_data_columns) + 1
+            write_sample_drift_header(ws, sample_drift_col)
 
             # Write data values from InitialDataItemList
             # Determine how many rows are present in initial data
@@ -263,7 +271,7 @@ class XlsxCellIO(CellDataIO):
                         c.number_format = "0.000"
 
             # Results header placed to the right with a gap column
-            results_start_col = len(export_data_columns) + 2
+            results_start_col = sample_drift_col + len(SAMPLE_DRIFT_HEADERS) + 1
             for i, param in enumerate(results_params, start=0):
                 hcell = ws.cell(row=1, column=results_start_col + i, value=param.name)
                 hcell.font = Font(bold=True)
@@ -314,7 +322,7 @@ class XlsxCellIO(CellDataIO):
                 except Exception:
                     pass
 
-            for col_idx in range(1, len(export_data_columns) + 1):
+            for col_idx in range(1, sample_drift_col + len(SAMPLE_DRIFT_HEADERS)):
                 _autofit(col_idx)
             for i, _ in enumerate(results_params, start=0):
                 _autofit(results_start_col + i)
@@ -523,6 +531,15 @@ class XlsxCellIO(CellDataIO):
                     cell = ws.cell(row=r, column=rns_error_col_idx)
                     cell.value = formula
                     cell.number_format = "0.000"
+
+                if diameter_col_idx and square_col_idx:
+                    refs = SampleDriftRefs(
+                        diameter=data_ref(DataTableColumns.DIAMETER, r),
+                        rns_over_rn=data_ref(DataTableColumns.SQUARE, r),
+                        total_drift=drift_ref,
+                        selected=select_ref,
+                    )
+                    write_sample_drift_row(ws, r, sample_drift_col, refs)
 
             # Build chart: Rn^-0.5 vs Диаметр ACAD (μm)
             try:

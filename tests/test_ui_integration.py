@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import openpyxl
 from pyqtgraph.exporters import ImageExporter, SVGExporter
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 
@@ -11,7 +12,7 @@ from domain.constants import DataTableColumns, ParamTableColumns
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.xlsx_io import XlsxCellIO
 from ui.app import RnSApp
-from ui.theme import THEME_SETTINGS_KEY, Theme
+from ui.theme import APPEARANCES, THEME_SETTINGS_KEY, Theme
 from ui.widgets import TableWidgetItem
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -350,6 +351,119 @@ class RealUiWorkflowTests(unittest.TestCase):
         get_text.assert_not_called()
         assert self.repo.get(cell=1) is None
         assert cell.writeButton.isVisible()
+
+    def _cell_grid_position(self, window: RnSApp, widget: QtWidgets.QWidget) -> tuple[int, int]:
+        layout = window.cell_grid.layout()
+        row, column, _, _ = layout.getItemPosition(layout.indexOf(widget))
+        return row, column
+
+    def _click_add_cells(self) -> None:
+        QtTest.QTest.mouseClick(self.window.cell_grid.add_button, QtCore.Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+
+    def test_cell_block_starts_with_two_rows_of_three_cells(self) -> None:
+        cells = self.window.cell_widgets
+        add_button = self.window.cell_grid.add_button
+        assert [cell.index for cell in cells] == [1, 2, 3, 4, 5, 6]
+        positions = [self._cell_grid_position(self.window, cell) for cell in cells]
+        assert positions == [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]
+        assert add_button.text() == "Добавить ячейки"
+        assert add_button.isVisible()
+        assert self._cell_grid_position(self.window, add_button) == (2, 0)
+
+    def test_add_cells_button_adds_a_themed_row_after_the_last_cell(self) -> None:
+        add_button = self.window.cell_grid.add_button
+        self.window.set_theme(Theme.DARK)
+        try:
+            self._click_add_cells()
+            cells = self.window.cell_widgets
+            assert [cell.index for cell in cells] == list(range(1, 10))
+            new_cells = cells[6:]
+            assert [self._cell_grid_position(self.window, cell) for cell in new_cells] == [(2, 0), (2, 1), (2, 2)]
+            assert self._cell_grid_position(self.window, add_button) == (3, 0)
+            for cell in new_cells:
+                assert cell.isVisible()
+                assert cell.writeButton.isVisible()
+                assert not cell.checkbox.isVisible()
+                assert cell.number.text() == f"№{cell.index}"
+            new_cells[0].set_active(True)
+            assert APPEARANCES[Theme.DARK].active_cell in new_cells[0].styleSheet()
+            new_cells[0].set_active(False)
+            assert self.window.grab().save(str(self.artifact_dir / "05-cell-block-added-row.png"))
+
+            self._click_add_cells()
+            assert len(self.window.cell_widgets) == 12
+            assert self._cell_grid_position(self.window, self.window.cell_widgets[-1]) == (3, 2)
+            assert self._cell_grid_position(self.window, add_button) == (4, 0)
+        finally:
+            self.window.set_theme(Theme.DEFAULT)
+
+    def test_added_cell_records_and_survives_xlsx_round_trip(self) -> None:
+        self._calculate_three_samples()
+        self._click_add_cells()
+        cell = self.window.cell_widgets[7]
+        assert cell.index == 8
+        with (
+            mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=("Eighth", True)),
+            mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
+        ):
+            QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        warning.assert_not_called()
+        assert self.repo.get(cell=8).name == "Eighth"
+        assert cell.name.text() == "Eighth"
+        assert not cell.writeButton.isVisible()
+        assert cell.rns.text().startswith("RnS: ")
+        assert cell.contextMenuPolicy() == QtCore.Qt.ContextMenuPolicy.CustomContextMenu
+        assert self.window.active_cell_index == 8
+        assert self.window.mean_rns.text() != "Средний RnS: --"
+        cell.checkbox.click()
+        self.app.processEvents()
+        assert cell.checkbox.isChecked()
+
+        QtTest.QTest.mouseClick(self.window.clean_all_button, QtCore.Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        assert len(self.window.cell_widgets) == 9
+        assert not cell.checkbox.isChecked()
+
+        xlsx_path = self.artifact_dir / "06-cell-beyond-initial-grid.xlsx"
+        with mock.patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(xlsx_path), "")):
+            QtTest.QTest.mouseClick(self.window.cell_save_button, QtCore.Qt.MouseButton.LeftButton)
+        summary = openpyxl.load_workbook(xlsx_path)["Cells data"]
+        assert summary.max_column == 3
+        assert [summary.cell(row=9, column=col).value for col in (1, 2, 3)] == [None, "Eighth", None]
+
+        with mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Yes):
+            cell.openClearDataDialog()
+        assert self.repo.get(cell=8) is None
+        assert len(self.window.cell_widgets) == 9
+        assert cell.writeButton.isVisible()
+
+        reopened = RnSApp(repo=InMemoryCellRepository(), excel_io=XlsxCellIO())
+        try:
+            assert len(reopened.cell_widgets) == 6
+            with (
+                mock.patch.object(QtWidgets.QMessageBox, "question", return_value=QtWidgets.QMessageBox.Yes),
+                mock.patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(xlsx_path), "")),
+                mock.patch.object(QtWidgets.QMessageBox, "information") as information,
+                mock.patch.object(QtWidgets.QMessageBox, "warning") as load_warning,
+                mock.patch.object(QtWidgets.QMessageBox, "critical") as critical,
+            ):
+                reopened.load_cell_data()
+            critical.assert_not_called()
+            load_warning.assert_not_called()
+            assert information.call_count == 1
+            restored = reopened.cell_widgets
+            assert [widget.index for widget in restored] == list(range(1, 10))
+            assert [widget.name.text() for widget in restored] == ["", "", "", "", "", "", "", "Eighth", ""]
+            assert restored[7].drift.text().startswith("Уход: ")
+            assert reopened.repo.get(cell=8).name == "Eighth"
+            assert reopened.active_cell_index == 8
+            assert self._cell_grid_position(reopened, restored[7]) == (2, 1)
+            assert self._cell_grid_position(reopened, reopened.cell_grid.add_button) == (3, 0)
+        finally:
+            reopened.close()
+            reopened.deleteLater()
 
 
 if __name__ == "__main__":

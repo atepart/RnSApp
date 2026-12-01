@@ -22,7 +22,7 @@ from ui import theme as appearance_settings
 from ui.plotting_service import PlotService
 from ui.theme import Theme
 from ui.update_dialogs import FetchReleasesWorker, ReleasePickerDialog
-from ui.widgets import CellWidget, DataTable, ParamTable
+from ui.widgets import CellGrid, CellWidget, DataTable, ParamTable
 from ui.widgets.tables.sample_inputs import apply_input_corrections, read_sample_inputs
 
 logger = logging.getLogger(__name__)
@@ -133,14 +133,10 @@ class RnSApp(QtWidgets.QMainWindow):
         self.cell_group = QtWidgets.QWidget()
         self.cell_v_layout = QtWidgets.QVBoxLayout()
         self.cell_h_layout = QtWidgets.QHBoxLayout()
-        self.cell_grid_layout = QtWidgets.QGridLayout()
-        self.cell_widgets = []
-        for i in range(4):
-            for j in range(4):
-                index = i * 4 + j + 1
-                cell_widget = CellWidget(self.cell_group, index, self.param_table, self)
-                self.cell_grid_layout.addWidget(cell_widget, i, j)
-                self.cell_widgets.append(cell_widget)
+        self.cell_grid = CellGrid(
+            lambda parent, number: CellWidget(parent, number, self.param_table, self),
+            self.cell_group,
+        )
 
         self.mean_drift = QtWidgets.QLabel("Средний уход: --", self)
         self.mean_rns = QtWidgets.QLabel("Средний RnS: --", self)
@@ -149,7 +145,7 @@ class RnSApp(QtWidgets.QMainWindow):
         self.cell_h_layout.addWidget(self.mean_rns)
         self.cell_h_layout.addStretch(1)
 
-        self.cell_v_layout.addLayout(self.cell_grid_layout)
+        self.cell_v_layout.addWidget(self.cell_grid)
         self.cell_v_layout.addLayout(self.cell_h_layout)
         self.cell_group.setLayout(self.cell_v_layout)
 
@@ -357,6 +353,11 @@ class RnSApp(QtWidgets.QMainWindow):
             self._clear_legacy_auto_hide_state()
         self._apply_theme(appearance_settings.load_theme())
 
+    @property
+    def cell_widgets(self) -> tuple[CellWidget, ...]:
+        """Cells of the «Запись» grid: cell_widgets[n - 1] is cell №n."""
+        return self.cell_grid.cells
+
     def set_theme(self, theme: Theme) -> None:
         self._apply_theme(theme)
         appearance_settings.save_theme(theme)
@@ -369,8 +370,7 @@ class RnSApp(QtWidgets.QMainWindow):
         self.dock_manager.setStyleSheet(dock_style)
         self.data_table.apply_theme(appearance.table)
         self.param_table.apply_theme(appearance.table)
-        for widget in self.cell_widgets:
-            widget.apply_theme(appearance.active_cell)
+        self.cell_grid.apply_theme(appearance.active_cell)
         self.plot_service.apply_theme(appearance.plot)
         self._theme_actions[theme].setChecked(True)
 
@@ -1206,6 +1206,7 @@ class RnSApp(QtWidgets.QMainWindow):
                 cell_item = self.repo.update_or_create_item(**kw)
                 if first_cell is None:
                     first_cell = cell_item.cell
+                self.cell_grid.ensure_count(cell_item.cell)
                 cell_widget = self.cell_widgets[cell_item.cell - 1]
                 cell_widget.name.setText(cell_item.name)
                 cell_widget.set_summary(

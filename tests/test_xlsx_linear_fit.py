@@ -16,6 +16,7 @@ class XlsxLinearFitTests(unittest.TestCase):
     def repo_with_cell(
         last_row: int = 3,
         mode: str = "diameter",
+        cell: int = 1,
     ) -> InMemoryCellRepository:
         repo = InMemoryCellRepository()
         initial_data = InitialDataItemList()
@@ -40,7 +41,7 @@ class XlsxLinearFitTests(unittest.TestCase):
         transformed = [calculate_rn_sqrt(resistance, 0.0) for resistance in resistances]
         slope, intercept = linear_fit(diameters, transformed)
         repo.update_or_create_item(
-            cell=1,
+            cell=cell,
             name="Обычный расчёт",
             diameter_list=diameters,
             rn_sqrt_list=transformed,
@@ -63,7 +64,7 @@ class XlsxLinearFitTests(unittest.TestCase):
             XlsxCellIO().save(str(output), [("Cell 1", "Ordinary", "")], repo)
             sheet = openpyxl.load_workbook(output).worksheets[1]
             headers = {cell.value: cell.column for cell in sheet[1] if cell.value}
-            assert headers[ParamTableColumns.SLOPE.name] == 12
+            assert headers[ParamTableColumns.SLOPE.name] == 15  # after K-M drift columns and a gap
             assert sheet.cell(2, headers[ParamTableColumns.SLOPE.name]).value == (
                 '=IF(COUNT(J2:J5)<2,"",IFERROR(SLOPE(J2:J5,D2:D5),""))'
             )
