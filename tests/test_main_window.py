@@ -138,6 +138,7 @@ class MenuTests(MainWindowTestCase):
         assert self.texts(help_menu) == [
             "О программе",
             "Сочетания клавиш",
+            "Сообщить об ошибке или предложении",
             "Проверить обновления",
         ]
         with mock.patch("ui.app.ShortcutsDialog") as dialog:

@@ -2,6 +2,7 @@ import contextlib
 import json
 import logging
 import os
+import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6QtAds import CDockManager, CDockWidget, DockWidgetArea
 
 from application.calculations import CalculationService
+from application.feedback import FeedbackService
 from application.sample_inputs import check_sample_inputs, describe_invalid_inputs
 from application.version import REPO_SLUG, __version__
 from domain.cell_names import unique_name
@@ -21,11 +23,13 @@ from domain.constants import DataTableColumns, ParamTableColumns
 from domain.models import Item
 from domain.ports import CellDataIO
 from domain.sample_content import same_content, saved_content
+from infrastructure.recent_log import recent_log
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.template_io import load_template, save_template
 from infrastructure.xlsx_io import XlsxCellIO
 from ui import theme as appearance_settings
 from ui.cell_import_dialog import CellImportDialog
+from ui.feedback_dialog import FeedbackDialog
 from ui.plotting_service import PlotService
 from ui.russian import localize_plot
 from ui.scale_menu import ScaleController
@@ -41,8 +45,15 @@ XLSX_FILTER = "Файлы Excel (*.xlsx);;Все файлы (*)"
 
 
 class RnSApp(QtWidgets.QMainWindow):
-    def __init__(self, repo: InMemoryCellRepository | None = None, excel_io: CellDataIO | None = None) -> None:
+    def __init__(
+        self,
+        repo: InMemoryCellRepository | None = None,
+        excel_io: CellDataIO | None = None,
+        feedback: FeedbackService | None = None,
+    ) -> None:
         super(RnSApp, self).__init__()
+        # Sends reports from «Справка»; None (tests, a run without it) leaves the item disabled.
+        self.feedback = feedback
         # The file Ctrl+S writes to; None until a file is opened or saved.
         self.current_file: str | None = None
         self._set_current_file(None)
@@ -313,6 +324,10 @@ class RnSApp(QtWidgets.QMainWindow):
         act_shortcuts = QAction("Сочетания клавиш", self)
         act_shortcuts.triggered.connect(self.show_shortcuts)
         self.help_menu.addAction(act_shortcuts)
+        self.feedback_action = QAction("Сообщить об ошибке или предложении", self)
+        self.feedback_action.setEnabled(feedback is not None)
+        self.feedback_action.triggered.connect(self.report_problem)
+        self.help_menu.addAction(self.feedback_action)
         act_check_update = QAction("Проверить обновления", self)
         act_check_update.triggered.connect(self.check_updates)
         self.help_menu.addAction(act_check_update)
@@ -345,6 +360,9 @@ class RnSApp(QtWidgets.QMainWindow):
         self.data_table.content_changed.connect(self._update_active_cell_star)
         for widget in self._parameter_widgets().values():
             widget.valueChanged.connect(self._update_active_cell_star)
+        if feedback is not None:
+            # After the start, so a slow connection does not hold up the window.
+            QtCore.QTimer.singleShot(5000, self, self.resend_feedback)
 
     def _layout_action_buttons(self) -> None:
         action_buttons = (
@@ -605,6 +623,29 @@ class RnSApp(QtWidgets.QMainWindow):
             "О программе",
             f"RnSApp\nВерсия: {__version__}",
         )
+
+    def report_problem(self) -> None:
+        if self.feedback is None:
+            return
+        screenshot = self.grab()  # before the report window covers the program
+        dialog = FeedbackDialog(self.feedback.submit, screenshot, recent_log.text(), self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def resend_feedback(self) -> None:
+        """Send in the background the reports kept while there was no connection."""
+        if self.feedback is None or not self.feedback.outbox.pending():
+            return
+        threading.Thread(target=self._resend_feedback_now, name="feedback-outbox", daemon=True).start()
+
+    def _resend_feedback_now(self) -> None:
+        try:
+            sent = self.feedback.resend_pending()
+        except Exception:
+            logger.exception("Kept feedback not sent")
+            return
+        if sent:
+            logger.info("Kept feedback sent: %d", sent)
 
     def show_shortcuts(self) -> None:
         ShortcutsDialog(self).exec()

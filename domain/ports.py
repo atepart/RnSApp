@@ -40,3 +40,23 @@ class CellDataIO(Protocol):
         items are dicts accepted by CellRepository.update_or_create_item.
         """
         ...
+
+
+class FeedbackSender(Protocol):
+    """Delivers a report payload; raises domain.feedback.FeedbackError when it is not delivered."""
+
+    def send(self, payload: Dict[str, Any]) -> None:
+        ...
+
+
+class FeedbackOutbox(Protocol):
+    """Keeps the reports that could not be sent, until the next try."""
+
+    def save(self, payload: Dict[str, Any]) -> None:
+        ...
+
+    def pending(self) -> List[Dict[str, Any]]:
+        ...
+
+    def remove(self, report_id: str) -> None:
+        ...
