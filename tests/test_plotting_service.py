@@ -1,10 +1,12 @@
+import gc
 import os
 import unittest
+import weakref
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pyqtgraph as pg
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
 from ui.plotting_service import (
     EXPORT_AXIS_LABEL_SIZE,
@@ -31,11 +33,6 @@ class PlotServiceStyleTests(unittest.TestCase):
         self.app.processEvents()
 
     def tearDown(self):
-        export_dialog = self.plot.scene().exportDialog
-        if export_dialog is not None:
-            export_dialog.close()
-            export_dialog.deleteLater()
-            self.plot.scene().exportDialog = None
         self.plot.close()
         self.plot.deleteLater()
         QtWidgets.QApplication.sendPostedEvents(None, 0)
@@ -65,6 +62,22 @@ class PlotServiceStyleTests(unittest.TestCase):
                 self._assert_profile(EXPORT_AXIS_LABEL_SIZE, EXPORT_TICK_FONT_SIZE, EXPORT_LEGEND_TEXT_SIZE)
                 raise RuntimeError("render failed")
         self._assert_profile(SCREEN_AXIS_LABEL_SIZE, SCREEN_TICK_FONT_SIZE, SCREEN_LEGEND_TEXT_SIZE)
+
+    def test_switching_formats_releases_old_options(self) -> None:
+        dialog = self.plot.scene().exportDialog
+        dialog.updateItemList(select=self.plot.getPlotItem())
+        formats = dialog.ui.formatList
+        for row in range(32):
+            previous = weakref.ref(dialog.currentExporter)
+            formats.setCurrentRow((row + 1) % formats.count())
+            self.app.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)
+            self.app.processEvents()
+            gc.collect()
+            assert previous() is None
+        dialog.close()
+        assert dialog.currentExporter is None
+        dialog.updateItemList(select=self.plot.getPlotItem())
+        assert dialog.currentExporter.parameters() is not None
 
 
 if __name__ == "__main__":

@@ -14,15 +14,14 @@ from tests import test_xlsx_linear_fit
 class SampleDriftFormulaTests(unittest.TestCase):
     def test_formulas_follow_the_agreed_definitions(self) -> None:
         refs = SampleDriftRefs(diameter="D5", rns_over_rn="I5", total_drift="$O$2", selected="$C5")
-        assert sample_drift_formulas(refs, sample_drift="K5", drift_error="L5") == (
+        assert sample_drift_formulas(refs, sample_drift="K5") == (
             '=IF($C5,IFERROR(D5-SQRT(4*I5/PI()),""),"")',
             '=IF($C5,IFERROR(K5-$O$2,""),"")',
-            '=IF($C5,IFERROR(L5/$O$2*100,""),"")',
         )
 
     def test_without_selection_column_only_errors_are_guarded(self) -> None:
         refs = SampleDriftRefs(diameter="D2", rns_over_rn="I2", total_drift="$O$2")
-        assert sample_drift_formulas(refs, "K2", "L2")[0] == '=IFERROR(D2-SQRT(4*I2/PI()),"")'
+        assert sample_drift_formulas(refs, "K2")[0] == '=IFERROR(D2-SQRT(4*I2/PI()),"")'
 
 
 class SampleDriftExportTests(unittest.TestCase):
@@ -37,8 +36,10 @@ class SampleDriftExportTests(unittest.TestCase):
 
             first = headers[SAMPLE_DRIFT_HEADERS[0]]
             assert get_column_letter(first) == "K"
-            assert [sheet.cell(1, first + offset).value for offset in range(3)] == list(SAMPLE_DRIFT_HEADERS)
-            assert headers[ParamTableColumns.SLOPE.name] == first + 4  # one gap column before results
+            drift_headers = [sheet.cell(1, first + i).value for i in range(2)]
+            assert drift_headers == list(SAMPLE_DRIFT_HEADERS)
+            # one gap column before results
+            assert headers[ParamTableColumns.SLOPE.name] == first + 3
 
             drift_ref = f"${get_column_letter(headers[ParamTableColumns.DRIFT.name])}$2"
             diameter = get_column_letter(headers[DataTableColumns.DIAMETER.slug])
@@ -46,7 +47,8 @@ class SampleDriftExportTests(unittest.TestCase):
             select = get_column_letter(headers[DataTableColumns.SELECT.slug])
             assert sheet.cell(3, first).value == f'=IF(${select}3,IFERROR({diameter}3-SQRT(4*{square}3/PI()),""),"")'
             assert sheet.cell(3, first + 1).value == f'=IF(${select}3,IFERROR(K3-{drift_ref},""),"")'
-            assert sheet.cell(3, first + 2).value == f'=IF(${select}3,IFERROR(L3/{drift_ref}*100,""),"")'
+            gap = sheet[get_column_letter(first + 2)]
+            assert all(cell.value is None for cell in gap)
 
     def test_round_trip_ignores_drift_columns(self) -> None:
         repo = test_xlsx_linear_fit.XlsxLinearFitTests.repo_with_cell()

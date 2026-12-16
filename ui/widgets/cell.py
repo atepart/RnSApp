@@ -1,7 +1,46 @@
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtWidgets
 
+from domain.cell_names import rename_suggestion, suggested_name
 from domain.constants import ParamTableColumns
 from ui.theme import APPEARANCES, Theme
+
+
+class NameDialog(QtWidgets.QInputDialog):
+    """Asks for a cell's name; a suggested beginning is there to be continued, not
+    replaced.
+    """
+
+    def __init__(
+        self,
+        parent: QtWidgets.QWidget,
+        title: str,
+        label: str,
+        suggestion: str,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setLabelText(label)
+        self.setTextValue(suggestion)
+
+    def setVisible(self, visible: bool) -> None:  # noqa: N802 - Qt override
+        super().setVisible(visible)
+        if visible:
+            # Qt has selected the whole text by now, and the first key would erase it.
+            self.findChild(QtWidgets.QLineEdit).end(False)
+
+
+def ask_name(
+    parent: QtWidgets.QWidget,
+    title: str,
+    label: str,
+    suggestion: str,
+) -> tuple[str, bool]:
+    """The typed name and whether the user agreed."""
+    dialog = NameDialog(parent, title, label, suggestion)
+    accepted = dialog.exec() == QtWidgets.QDialog.DialogCode.Accepted
+    name = dialog.textValue()
+    dialog.deleteLater()
+    return name, accepted
 
 
 class CellWidget(QtWidgets.QGroupBox):
@@ -64,17 +103,35 @@ class CellWidget(QtWidgets.QGroupBox):
 
         self.setLayout(layout)
 
+        self.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self.showContextMenu)
 
-    def openWriteDialog(self):
+    @property
+    def is_dirty(self) -> bool:
+        """The star: the tables differ from what this active cell holds."""
+        return self._is_dirty
+
+    def _has_results(self) -> bool:
+        """Whether there is something to record; tells the user if not."""
         if self.param_table.is_empty():
             QtWidgets.QMessageBox.warning(
-                self, "Нет рассчитанных данных!", "Сперва нужно занести данные и сделать расчет, после записывать!"
+                self,
+                "Нет результатов",
+                "Перед записью выполните расчёт.",
             )
+            return False
+        return True
+
+    def openWriteDialog(self):
+        if not self._has_results() or not self.app.prepare_sample_inputs():
             return
-        if not self.app.prepare_sample_inputs():
-            return
-        name, ok = QtWidgets.QInputDialog.getText(self, "Запись", "Введите уникальное имя:")
+        names = {item.cell: item.name for item in self.app.repo}
+        name, ok = ask_name(
+            self,
+            "Запись",
+            "Введите уникальное имя:",
+            suggested_name(self.index, names),
+        )
         if ok and name:
             if self.app.repo.__iter__() and any(it.name == name and it.cell != self.index for it in self.app.repo):
                 QtWidgets.QMessageBox.warning(self, "Ошибка", "Это имя уже существует. Пожалуйста, введите другое имя.")
@@ -113,7 +170,6 @@ class CellWidget(QtWidgets.QGroupBox):
             self.rns_error.setVisible(True)
             self.checkbox.setVisible(True)
             self.mean_excluded_checkbox.setVisible(True)
-            self.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
 
     def buildGraph(self, state: int):
         cell_data = self.app.repo.get(cell=self.index)
@@ -140,15 +196,8 @@ class CellWidget(QtWidgets.QGroupBox):
         self.app.calculate_means()
 
     def openRenameDialog(self):
-        # Prefill dialog with current name
-        current = self.name.text() or ""
-        name, ok = QtWidgets.QInputDialog.getText(
-            self,
-            "Переименование",
-            "Введите новое имя:",
-            QtWidgets.QLineEdit.EchoMode.Normal,
-            current,
-        )
+        suggestion = rename_suggestion(self.name.text() or "")
+        name, ok = ask_name(self, "Переименование", "Введите новое имя:", suggestion)
         if ok:
             name = name.strip()
         if name and ok:
@@ -167,7 +216,7 @@ class CellWidget(QtWidgets.QGroupBox):
                     del blocker
 
     def openRewriteDataDialog(self):
-        if not self.app.prepare_sample_inputs():
+        if not self._has_results() or not self.app.prepare_sample_inputs():
             return
         dialog = QtWidgets.QDialog(self)
         dialog.setWindowTitle("Перезапись данных")
@@ -193,7 +242,7 @@ class CellWidget(QtWidgets.QGroupBox):
         reply = QtWidgets.QMessageBox.question(
             self,
             "Очистить ячейку",
-            f"Все сохраненные данные ячейки {cell_name} будут удалены. Продолжить?",
+            f"Все сохранённые данные ячейки {cell_name} будут удалены. Продолжить?",
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             QtWidgets.QMessageBox.No,
         )
@@ -201,39 +250,29 @@ class CellWidget(QtWidgets.QGroupBox):
             self.app.clear_saved_cell(self.index)
 
     def showData(self):
-        reply = QtWidgets.QMessageBox.question(
-            self,
-            "Показать данные",
-            "Текущиее таблицы с данными и рассчетом будет перезаписаны, продолжить?",
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-            QtWidgets.QMessageBox.No,
-        )
+        self.app.open_cell(self.index)
 
-        if reply == QtWidgets.QMessageBox.Yes:
-            self.app.reload_tables_from_cell_data(cell=self.index)
+    def import_data(self) -> None:
+        self.app.import_cell(self.index)
+
+    def create_context_menu(self) -> QtWidgets.QMenu:
+        """An empty cell offers only the import action."""
+        menu = QtWidgets.QMenu(self)
+        is_recorded = self.app.repo.get(cell=self.index) is not None
+        if is_recorded:
+            menu.addAction("Показать данные").triggered.connect(self.showData)
+            menu.addAction("Переименовать").triggered.connect(self.openRenameDialog)
+            menu.addAction("Перезаписать").triggered.connect(self.openRewriteDataDialog)
+        menu.addAction("Импорт из файла").triggered.connect(self.import_data)
+        if is_recorded:
+            menu.addSeparator()
+            menu.addAction("Очистить").triggered.connect(self.openClearDataDialog)
+        return menu
 
     def showContextMenu(self, position):
-        menu = QtWidgets.QMenu(self)
-
-        showAction = QtGui.QAction("Показать данные", self)
-        showAction.triggered.connect(self.showData)
-        menu.addAction(showAction)
-
-        renameAction = QtGui.QAction("Переименовать", self)
-        renameAction.triggered.connect(self.openRenameDialog)
-        menu.addAction(renameAction)
-
-        rewriteAction = QtGui.QAction("Перезаписать", self)
-        rewriteAction.triggered.connect(self.openRewriteDataDialog)
-        menu.addAction(rewriteAction)
-
-        menu.addSeparator()
-
-        clearAction = QtGui.QAction("Очистить", self)
-        clearAction.triggered.connect(self.openClearDataDialog)
-        menu.addAction(clearAction)
-
+        menu = self.create_context_menu()
         menu.exec(self.mapToGlobal(position))
+        menu.deleteLater()
 
     def clear(self):
         self.name.setText("")
@@ -252,7 +291,6 @@ class CellWidget(QtWidgets.QGroupBox):
         del mean_blocker
         self.mean_excluded_checkbox.setVisible(False)
         self.writeButton.setVisible(True)
-        self.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.NoContextMenu)
         self.set_dirty(False)
 
     def set_active(self, value: bool):
@@ -278,6 +316,6 @@ class CellWidget(QtWidgets.QGroupBox):
             text = f"<b>{text}</b>"
         self.number.setText(text)
         if self._is_dirty:
-            self.number.setToolTip("Есть несохраненные изменения")
+            self.number.setToolTip("Есть несохранённые изменения")
         else:
             self.number.setToolTip("")

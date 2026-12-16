@@ -37,6 +37,43 @@ class XlsxCellsGridTests(unittest.TestCase):
         assert sheet.cell(row=5, column=2).font.bold
         assert not sheet.cell(row=6, column=2).font.bold
 
+    def test_summary_rows_show_units_and_stay_numeric(self) -> None:
+        sheet = openpyxl.Workbook().active
+        texts = [
+            ("RQC-04-12", "Уход: -0.769", "RnS: 2038.8", "Ошибка RnS: 1.92%"),
+            ("", "", "", ""),
+            ("No RnS", "Уход: 0.0", "RnS: 0", "Ошибка RnS: --%"),
+        ]
+        _export_cells_grid(sheet, texts)
+        assert [sheet.cell(row, 1).value for row in range(1, 5)] == [
+            "RQC-04-12",
+            -0.769,
+            2038.8,
+            1.92,
+        ]
+        # The percent sign is escaped: a bare one would show 192,00 %.
+        formats = ["General", '0.000" мкм"', '0" Ω·мкм²"', '0.00" "\\%']
+        assert [sheet.cell(row, 1).number_format for row in range(1, 5)] == formats
+        assert [sheet.cell(row, 2).value for row in range(2, 5)] == [None] * 3
+        assert [sheet.cell(row, 3).value for row in range(1, 5)] == [
+            "No RnS",
+            0,
+            0,
+            "Ошибка RnS: --%",
+        ]
+
+    def test_summary_columns_fit_the_text_with_units(self) -> None:
+        sheet = openpyxl.Workbook().active
+        _export_cells_grid(
+            sheet,
+            [
+                ("A", "Уход: -0.769", "RnS: 1234567.8", "Ошибка RnS: 1.92%"),
+                ("B", "", "", ""),
+            ],
+        )
+        assert sheet.column_dimensions["A"].width == len("1234568 Ω·мкм²") + 2
+        assert sheet.column_dimensions["B"].width == 12
+
     def test_save_writes_summary_like_the_ui_grid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "summary.xlsx"
@@ -75,6 +112,12 @@ class XlsxCellsGridTests(unittest.TestCase):
             assert [(item["cell"], item["name"], item["slope"]) for item in loaded] == [
                 (item["cell"], item["name"], item["slope"]) for item in expected
             ]
+
+    def test_extension_in_capitals_is_not_doubled(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "CELLS.XLSX"
+            XlsxCellIO().save(str(path), grid_values(6), InMemoryCellRepository())
+            assert [file.name for file in Path(directory).iterdir()] == ["CELLS.XLSX"]
 
 
 if __name__ == "__main__":

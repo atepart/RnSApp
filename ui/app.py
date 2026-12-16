@@ -1,6 +1,9 @@
 import contextlib
+import json
 import logging
 import os
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import numpy as np
 import pyqtgraph as pg
@@ -13,14 +16,20 @@ from PySide6QtAds import CDockManager, CDockWidget, DockWidgetArea
 from application.calculations import CalculationService
 from application.sample_inputs import check_sample_inputs, describe_invalid_inputs
 from application.version import REPO_SLUG, __version__
+from domain.cell_names import unique_name
 from domain.constants import DataTableColumns, ParamTableColumns
+from domain.models import Item
 from domain.ports import CellDataIO
+from domain.sample_content import same_content, saved_content
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.template_io import load_template, save_template
 from infrastructure.xlsx_io import XlsxCellIO
 from ui import theme as appearance_settings
+from ui.cell_import_dialog import CellImportDialog
 from ui.plotting_service import PlotService
+from ui.russian import localize_plot
 from ui.scale_menu import ScaleController
+from ui.shortcuts import ShortcutId, ShortcutsDialog, shortcut
 from ui.theme import Theme
 from ui.update_dialogs import FetchReleasesWorker, ReleasePickerDialog
 from ui.widgets import CellGrid, CellWidget, DataTable, ParamTable
@@ -28,11 +37,15 @@ from ui.widgets.tables.sample_inputs import apply_input_corrections, read_sample
 
 logger = logging.getLogger(__name__)
 
+XLSX_FILTER = "Файлы Excel (*.xlsx);;Все файлы (*)"
+
 
 class RnSApp(QtWidgets.QMainWindow):
     def __init__(self, repo: InMemoryCellRepository | None = None, excel_io: CellDataIO | None = None) -> None:
         super(RnSApp, self).__init__()
-        self.setWindowTitle(f"RnSApp — {__version__}")
+        # The file Ctrl+S writes to; None until a file is opened or saved.
+        self.current_file: str | None = None
+        self._set_current_file(None)
         self.setGeometry(100, 100, 1400, 900)
         # Keep references to background workers/threads to prevent GC-related crashes
         self._update_fetch_thread = None
@@ -53,25 +66,21 @@ class RnSApp(QtWidgets.QMainWindow):
 
         # Контейнер действий без рамки группы
         self.actions_group = QtWidgets.QWidget()
-        self.actions_layout = QtWidgets.QHBoxLayout()
+        self.actions_layout = QtWidgets.QGridLayout()
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(6)
 
         self.result_button = QtWidgets.QPushButton("Рассчитать")
-        self.result_button.setToolTip("Произвести расчеты")
+        self.result_button.setToolTip("Произвести расчёты")
         self.result_button.clicked.connect(self.calculate_results)
 
         self.clean_rn_button = QtWidgets.QPushButton("Очистить Rn")
-        self.clean_rn_button.setToolTip("Очистить стоблец Rn и таблицу с расчетом")
+        self.clean_rn_button.setToolTip("Очистить столбец Rn и таблицу с расчётом")
         self.clean_rn_button.clicked.connect(self.clean_rn)
 
         self.clean_all_button = QtWidgets.QPushButton("Очистить таблицы")
-        self.clean_all_button.setToolTip("Очистить график и таблицы с даными и расчетом")
+        self.clean_all_button.setToolTip("Очистить график и обе таблицы")
         self.clean_all_button.clicked.connect(self.clean_all)
-
-        self.open_template_button = QtWidgets.QPushButton("Открыть шаблон")
-        self.open_template_button.setToolTip("Загрузить шаблон данных (имена, диаметры, площади)")
-        self.open_template_button.clicked.connect(self.open_template)
 
         self.btn_load_cell_data = QtWidgets.QPushButton("Открыть файл")
         self.btn_load_cell_data.setToolTip("Открыть данные из xlsx файла")
@@ -81,17 +90,7 @@ class RnSApp(QtWidgets.QMainWindow):
         self.cell_save_button.setToolTip("Сохранить записанные данные с RnS")
         self.cell_save_button.clicked.connect(self.save_cell_data)
 
-        action_buttons = (
-            self.result_button,
-            self.clean_rn_button,
-            self.clean_all_button,
-            self.open_template_button,
-            self.btn_load_cell_data,
-            self.cell_save_button,
-        )
-        for btn in action_buttons:
-            btn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-            self.actions_layout.addWidget(btn)
+        self._layout_action_buttons()
         self.actions_group.setLayout(self.actions_layout)
 
         # Поля параметров ввода как аккуратные лейблы + спинбоксы
@@ -163,7 +162,7 @@ class RnSApp(QtWidgets.QMainWindow):
         data_layout.setSpacing(6)
         data_layout.addWidget(self.data_table)
         data_container.setLayout(data_layout)
-        self.data_dock = CDockWidget("Данные")
+        self.data_dock = CDockWidget(self.dock_manager, "Данные")
         self.data_dock.setWidget(data_container)
 
         # Объединенные параметры ввода + действия
@@ -172,56 +171,36 @@ class RnSApp(QtWidgets.QMainWindow):
         inputs_layout.setContentsMargins(6, 6, 6, 6)
         inputs_layout.setSpacing(6)
 
-        def add_action_labeled(
-            layout: QtWidgets.QHBoxLayout, label: str, widget: QtWidgets.QWidget, tooltip: str | None = None
-        ):
-            lbl = QtWidgets.QLabel(label)
-            if tooltip:
-                lbl.setToolTip(tooltip)
-                widget.setToolTip(tooltip)
-            widget.setMinimumWidth(120)
-            widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-            layout.addWidget(lbl)
-            layout.addWidget(widget, 1)
-
-        inputs_row = QtWidgets.QHBoxLayout()
-        inputs_row.setContentsMargins(0, 0, 0, 0)
-        inputs_row.setSpacing(8)
-        add_action_labeled(inputs_row, "Допустимое отклонение:", self.allowed_error)
-        add_action_labeled(inputs_row, "Последовательное R:", self.rn_consistent)
-        inputs_row.addStretch(1)
-
+        inputs_row = QtWidgets.QFormLayout()
+        inputs_row.addRow("Допустимое отклонение:", self.allowed_error)
+        inputs_row.addRow("Последовательное R:", self.rn_consistent)
         inputs_layout.addLayout(inputs_row)
         inputs_layout.addStretch(1)
         inputs_layout.addWidget(self.actions_group)
         inputs_container.setLayout(inputs_layout)
-        self.inputs_dock = CDockWidget("Действия")
+        self.inputs_dock = CDockWidget(self.dock_manager, "Действия")
         self.inputs_dock.setWidget(inputs_container)
 
         area_calc_container = QtWidgets.QWidget(self)
-        area_calc_layout = QtWidgets.QHBoxLayout()
+        area_calc_layout = QtWidgets.QGridLayout()
         area_calc_layout.setContentsMargins(6, 6, 6, 6)
         area_calc_layout.setSpacing(8)
-
-        def add_inline_labeled(
-            layout: QtWidgets.QHBoxLayout, label: str, widget: QtWidgets.QWidget, tooltip: str | None = None
-        ):
-            lbl = QtWidgets.QLabel(label)
-            if tooltip:
-                lbl.setToolTip(tooltip)
-                widget.setToolTip(tooltip)
-            widget.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
-            layout.addWidget(lbl)
-            layout.addWidget(widget)
-
-        add_inline_labeled(area_calc_layout, "Заложенный уход:", self.planned_drift, planned_hint)
-        add_inline_labeled(area_calc_layout, "Заданная площадь S1 (μm²):", self.s_custom1)
-        add_inline_labeled(area_calc_layout, "Заданная площадь S2 (μm²):", self.s_custom2)
-        add_inline_labeled(area_calc_layout, "Заданная площадь S3 (μm²):", self.s_custom3)
-        area_calc_layout.addStretch(1)
+        fields = (
+            ("Заложенный уход:", self.planned_drift),
+            ("Заданная площадь S1 (μm²):", self.s_custom1),
+            ("Заданная площадь S2 (μm²):", self.s_custom2),
+            ("Заданная площадь S3 (μm²):", self.s_custom3),
+        )
+        for i, (title, field) in enumerate(fields):
+            label = QtWidgets.QLabel(title)
+            label.setToolTip(field.toolTip())
+            label.setBuddy(field)
+            row, col = divmod(i, 2)
+            area_calc_layout.addWidget(label, row, col * 2)
+            area_calc_layout.addWidget(field, row, col * 2 + 1)
         area_calc_container.setLayout(area_calc_layout)
         area_calc_container.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
-        self.area_calc_dock = CDockWidget("Расчёт площади")
+        self.area_calc_dock = CDockWidget(self.dock_manager, "Расчёт площади")
         self.area_calc_dock.setWidget(area_calc_container)
 
         calc_container = QtWidgets.QWidget(self)
@@ -231,10 +210,10 @@ class RnSApp(QtWidgets.QMainWindow):
         calc_layout.addWidget(self.param_table)
         calc_layout.addStretch(1)
         calc_container.setLayout(calc_layout)
-        self.calc_dock = CDockWidget("Расчет")
+        self.calc_dock = CDockWidget(self.dock_manager, "Расчет")
         self.calc_dock.setWidget(calc_container)
 
-        self.plot_dock = CDockWidget("График")
+        self.plot_dock = CDockWidget(self.dock_manager, "График")
         self.plot_dock.setWidget(self.plot)
 
         cells_container = QtWidgets.QWidget(self)
@@ -244,7 +223,7 @@ class RnSApp(QtWidgets.QMainWindow):
         cells_container_layout.addWidget(self.cell_group)
         cells_container_layout.addStretch(1)
         cells_container.setLayout(cells_container_layout)
-        self.cells_dock = CDockWidget("Запись")
+        self.cells_dock = CDockWidget(self.dock_manager, "Запись")
         self.cells_dock.setWidget(cells_container)
 
         left_area = self.dock_manager.addDockWidget(DockWidgetArea.LeftDockWidgetArea, self.data_dock)
@@ -281,9 +260,11 @@ class RnSApp(QtWidgets.QMainWindow):
         with contextlib.suppress(Exception):
             self.default_dock_state = self.dock_manager.saveState()
 
-        # Top toolbar: functional buttons first, layout and appearance last (#19)
+        # Top toolbar: the file and functional buttons first, layout and appearance last
+        # (#19, #20)
         toolbar = QtWidgets.QToolBar("Вид")
         self.addToolBar(toolbar)
+        self._add_file_menu_and_shortcuts(toolbar)
         self.sample_size_mode_button = QtWidgets.QToolButton(self)
         self.sample_size_mode_button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
         self.sample_size_mode_menu = QtWidgets.QMenu(self.sample_size_mode_button)
@@ -294,14 +275,13 @@ class RnSApp(QtWidgets.QMainWindow):
         self.sample_size_mode_button.setMenu(self.sample_size_mode_menu)
         toolbar.addWidget(self.sample_size_mode_button)
         self.set_sample_size_input_mode(getattr(self.data_table, "sample_size_input_mode", "diameter"), save=False)
-        act_create_template = QAction("Создать шаблон", self)
-        act_create_template.setToolTip("Сохранить шаблон с именами, диаметрами и площадями")
-        act_create_template.triggered.connect(self.create_template)
-        toolbar.addAction(act_create_template)
-        act_restore = QAction("Восстановить виджеты", self)
-        act_restore.setToolTip("Построить расположение панелей по умолчанию")
-        act_restore.triggered.connect(self.restore_default_layout)
-        toolbar.addAction(act_restore)
+        self.template_menu = self._add_toolbar_menu(
+            toolbar,
+            "Шаблон",
+            "Имена, диаметры и площади образцов",
+        )
+        self.template_menu.addAction("Создать").triggered.connect(self.create_template)
+        self.template_menu.addAction("Открыть").triggered.connect(self.open_template)
         self.dock_widgets_menu = QtWidgets.QMenu("Виджеты", self)
         self.dock_widgets_menu.aboutToShow.connect(self._refresh_dock_widgets_menu)
         dock_widgets_button = QtWidgets.QToolButton(self)
@@ -326,13 +306,16 @@ class RnSApp(QtWidgets.QMainWindow):
         toolbar.addWidget(self.theme_button)
 
         # Menu: Help
-        help_menu = self.menuBar().addMenu("Справка")
+        self.help_menu = self.menuBar().addMenu("Справка")
         act_about = QAction("О программе", self)
         act_about.triggered.connect(self.show_about)
-        help_menu.addAction(act_about)
+        self.help_menu.addAction(act_about)
+        act_shortcuts = QAction("Сочетания клавиш", self)
+        act_shortcuts.triggered.connect(self.show_shortcuts)
+        self.help_menu.addAction(act_shortcuts)
         act_check_update = QAction("Проверить обновления", self)
         act_check_update.triggered.connect(self.check_updates)
-        help_menu.addAction(act_check_update)
+        self.help_menu.addAction(act_check_update)
 
         self.repo = repo or InMemoryCellRepository()
         self.excel_io: CellDataIO = excel_io or XlsxCellIO()
@@ -349,6 +332,7 @@ class RnSApp(QtWidgets.QMainWindow):
         )
         self.plot_service = PlotService(self.plot, self.data_table, self.param_table)
         self.plot_service.prepare_plot()
+        localize_plot(self.plot)
         self.scale_controller.set_targets({"tables": (self.data_table, self.param_table), "plot": (self.plot_service,)})
 
         # Restore persisted layout and geometry if available
@@ -357,6 +341,75 @@ class RnSApp(QtWidgets.QMainWindow):
         with contextlib.suppress(Exception):
             self._clear_legacy_auto_hide_state()
         self._apply_theme(appearance_settings.load_theme())
+
+        self.data_table.content_changed.connect(self._update_active_cell_star)
+        for widget in self._parameter_widgets().values():
+            widget.valueChanged.connect(self._update_active_cell_star)
+
+    def _layout_action_buttons(self) -> None:
+        action_buttons = (
+            self.result_button,
+            self.clean_rn_button,
+            self.clean_all_button,
+            self.btn_load_cell_data,
+            self.cell_save_button,
+        )
+        for btn in action_buttons:
+            btn.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.actions_layout.addWidget(self.result_button, 0, 0, 1, 2)
+        for i, button in enumerate(action_buttons[1:]):
+            self.actions_layout.addWidget(button, 1 + i // 2, i % 2)
+
+    def _add_file_menu_and_shortcuts(self, toolbar: QtWidgets.QToolBar) -> None:
+        self.file_menu = self._add_toolbar_menu(
+            toolbar,
+            "Файл",
+            "Создать, сохранить или открыть файл",
+        )
+        for shortcut_id, slot in (
+            (ShortcutId.NEW, self.create_new),
+            (ShortcutId.SAVE, self.save_file),
+            (ShortcutId.SAVE_AS, self.save_cell_data),
+            (ShortcutId.OPEN, self.load_cell_data),
+        ):
+            self.file_menu.addAction(self._create_shortcut_action(shortcut_id, slot))
+        for shortcut_id, slot in (
+            (ShortcutId.CALCULATE, self.calculate_results),
+            (ShortcutId.REWRITE_CELL, self.rewrite_active_cell),
+            (ShortcutId.NEXT_CELL, self.show_next_cell),
+            (ShortcutId.RESTORE_PLOT, self.restore_plot_scale),
+            (ShortcutId.UNDO, self.data_table.undo),
+        ):
+            self._create_shortcut_action(shortcut_id, slot)
+
+    def _add_toolbar_menu(
+        self,
+        toolbar: QtWidgets.QToolBar,
+        title: str,
+        tooltip: str,
+    ) -> QtWidgets.QMenu:
+        button = QtWidgets.QToolButton(self)
+        button.setText(title)
+        button.setToolTip(tooltip)
+        button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QtWidgets.QMenu(button)
+        button.setMenu(menu)
+        toolbar.addWidget(button)
+        return menu
+
+    def _create_shortcut_action(
+        self,
+        shortcut_id: ShortcutId,
+        slot: Callable[[], object],
+    ) -> QAction:
+        entry = shortcut(shortcut_id)
+        action = QAction(entry.text, self)
+        action.setShortcuts(entry.sequences())
+        action.setShortcutVisibleInContextMenu(True)
+        action.triggered.connect(lambda _checked=False: slot())
+        # The window owns it, so the keys work while the menu is closed.
+        self.addAction(action)
+        return action
 
     @property
     def cell_widgets(self) -> tuple[CellWidget, ...]:
@@ -377,6 +430,8 @@ class RnSApp(QtWidgets.QMainWindow):
         self.dock_manager.setStyleSheet(dock_style)
         self.data_table.apply_theme(appearance.table)
         self.param_table.apply_theme(appearance.table)
+        style = appearance_settings.calculate_button_stylesheet(theme)
+        self.result_button.setStyleSheet(style)
         self.cell_grid.apply_theme(appearance.active_cell)
         self.plot_service.apply_theme(appearance.plot)
         self._theme_actions[theme].setChecked(True)
@@ -400,6 +455,10 @@ class RnSApp(QtWidgets.QMainWindow):
 
     def _refresh_dock_widgets_menu(self) -> None:
         self.dock_widgets_menu.clear()
+        restore = self.dock_widgets_menu.addAction("Восстановить виджеты")
+        restore.setToolTip("Построить расположение панелей по умолчанию")
+        restore.triggered.connect(self.restore_default_layout)
+        self.dock_widgets_menu.addSeparator()
         for dock in self.dock_widgets:
             action = self.dock_widgets_menu.addAction(dock.windowTitle())
             action.setCheckable(True)
@@ -489,7 +548,13 @@ class RnSApp(QtWidgets.QMainWindow):
 
         settings.beginGroup("DataTable")
         with contextlib.suppress(Exception):
-            settings.setValue("horizontal_header_state", self.data_table.horizontalHeader().saveState())
+            settings.setValue(
+                "column_widths",
+                json.dumps(self.data_table.column_widths()),
+            )
+            # Written until version 113; it also kept the columns from being resized
+            # (#20).
+            settings.remove("horizontal_header_state")
             settings.setValue("sample_size_input_mode", getattr(self.data_table, "sample_size_input_mode", "diameter"))
         settings.endGroup()
 
@@ -511,12 +576,9 @@ class RnSApp(QtWidgets.QMainWindow):
         settings.endGroup()
 
         settings.beginGroup("DataTable")
-        header_state = settings.value("horizontal_header_state")
-        if header_state:
-            with contextlib.suppress(Exception):
-                self.data_table.horizontalHeader().restoreState(header_state)
         with contextlib.suppress(Exception):
-            self.data_table.apply_fixed_visual_column_order()
+            widths = json.loads(settings.value("column_widths", "{}", type=str))
+            self.data_table.restore_column_widths(widths)
         mode = settings.value("sample_size_input_mode", "diameter", type=str)
         with contextlib.suppress(Exception):
             self.set_sample_size_input_mode(mode, save=False)
@@ -543,6 +605,9 @@ class RnSApp(QtWidgets.QMainWindow):
             "О программе",
             f"RnSApp\nВерсия: {__version__}",
         )
+
+    def show_shortcuts(self) -> None:
+        ShortcutsDialog(self).exec()
 
     def check_updates(self):
         # Phase 1: fetch releases in a worker thread
@@ -845,13 +910,11 @@ class RnSApp(QtWidgets.QMainWindow):
         if not self.calc.calculate_results():
             return
         self.plot_current_data()
-        # Update dirty flag for active cell if any
-        with contextlib.suppress(Exception):
-            if self.active_cell_index:
-                self._update_dirty_flag_for_cell(self.active_cell_index)
+        self._update_active_cell_star()
 
     def prepare_sample_inputs(self) -> bool:
         """Accept decimal commas in the typed sizes and Rn; refuse to calculate with unreadable numbers."""
+        self.data_table.end_editing()
         report = check_sample_inputs(read_sample_inputs(self.data_table))
         apply_input_corrections(self.data_table, report.corrections)
         if report.is_valid:
@@ -902,13 +965,6 @@ class RnSApp(QtWidgets.QMainWindow):
                     del blocker
 
     # ---- Helpers to detect unsaved changes for active cell ----
-    def _param_table_snapshot(self) -> dict:
-        values = {}
-        for col in ParamTableColumns:
-            with contextlib.suppress(Exception):
-                values[col.slug] = self.param_table.get_column_value(0, col)
-        return values
-
     @staticmethod
     def _float_equal(a, b, tol: float = 1e-6) -> bool:
         if a in (None, "") and b in (None, ""):
@@ -920,47 +976,88 @@ class RnSApp(QtWidgets.QMainWindow):
         except Exception:
             return a == b
 
-    def _update_dirty_flag_for_cell(self, cell: int) -> None:
-        item = self.repo.get(cell=cell)
-        if not item:
-            return
-        snap = self._param_table_snapshot()
-        snap.update(
-            {
-                ParamTableColumns.RN_CONSISTENT.slug: self.rn_consistent.value(),
-                ParamTableColumns.ALLOWED_ERROR.slug: self.allowed_error.value(),
-                ParamTableColumns.S_CUSTOM1.slug: self.s_custom1.value(),
-                ParamTableColumns.S_CUSTOM2.slug: self.s_custom2.value(),
-                ParamTableColumns.S_CUSTOM3.slug: self.s_custom3.value(),
-                ParamTableColumns.PLANNED_DRIFT.slug: self.planned_drift.value(),
-            }
+    def _parameter_widgets(self) -> dict[str, QtWidgets.QDoubleSpinBox]:
+        """The calculation parameters by their name in a recorded cell."""
+        return {
+            ParamTableColumns.RN_CONSISTENT.slug: self.rn_consistent,
+            ParamTableColumns.ALLOWED_ERROR.slug: self.allowed_error,
+            ParamTableColumns.PLANNED_DRIFT.slug: self.planned_drift,
+            ParamTableColumns.S_CUSTOM1.slug: self.s_custom1,
+            ParamTableColumns.S_CUSTOM2.slug: self.s_custom2,
+            ParamTableColumns.S_CUSTOM3.slug: self.s_custom3,
+        }
+
+    def _differs_from_record(self, item: Item) -> bool:
+        """The tables or the parameters hold something else than the recorded cell."""
+        mode = self.data_table.sample_size_input_mode
+        if not same_content(
+            self.data_table.content_snapshot(),
+            saved_content(item.initial_data, mode),
+        ):
+            return True
+        for slug, widget in self._parameter_widgets().items():
+            saved = getattr(item, slug, None)
+            # Compare what the field can show: a value from a file may have more
+            # decimals.
+            if saved not in (None, "") and not self._float_equal(
+                round(float(saved), widget.decimals()), widget.value()
+            ):
+                return True
+        if self.param_table.is_empty():
+            return False  # erased results come back with the next calculation
+        return any(
+            not self._float_equal(
+                getattr(item, column.slug, None),
+                self.param_table.get_column_value(0, column),
+            )
+            for column in (
+                ParamTableColumns.SLOPE,
+                ParamTableColumns.INTERCEPT,
+                ParamTableColumns.DRIFT,
+                ParamTableColumns.RNS,
+                ParamTableColumns.DRIFT_ERROR,
+                ParamTableColumns.RNS_ERROR,
+                ParamTableColumns.S_REAL_CUSTOM1,
+                ParamTableColumns.S_REAL_CUSTOM2,
+                ParamTableColumns.S_REAL_CUSTOM3,
+            )
         )
-        compare_cols = [
-            ParamTableColumns.SLOPE,
-            ParamTableColumns.INTERCEPT,
-            ParamTableColumns.DRIFT,
-            ParamTableColumns.RNS,
-            ParamTableColumns.DRIFT_ERROR,
-            ParamTableColumns.RNS_ERROR,
-            ParamTableColumns.RN_CONSISTENT,
-            ParamTableColumns.ALLOWED_ERROR,
-            ParamTableColumns.PLANNED_DRIFT,
-            ParamTableColumns.S_REAL_CUSTOM1,
-            ParamTableColumns.S_REAL_CUSTOM2,
-            ParamTableColumns.S_REAL_CUSTOM3,
-            ParamTableColumns.S_CUSTOM1,
-            ParamTableColumns.S_CUSTOM2,
-            ParamTableColumns.S_CUSTOM3,
-        ]
-        is_dirty = False
-        for col in compare_cols:
-            saved_val = getattr(item, col.slug, None)
-            curr_val = snap.get(col.slug)
-            if not self._float_equal(saved_val, curr_val):
-                is_dirty = True
-                break
-        with contextlib.suppress(Exception):
-            self.cell_widgets[cell - 1].set_dirty(is_dirty)
+
+    def _update_active_cell_star(self) -> None:
+        index = self.active_cell_index
+        item = self.repo.get(cell=index) if index else None
+        if item is not None:
+            widget = self.cell_widgets[index - 1]
+            widget.set_dirty(self._differs_from_record(item))
+
+    def _has_unrecorded_changes(self) -> bool:
+        """Opening another cell would lose something: the star, or data that belongs to
+        no cell yet.
+        """
+        self.data_table.end_editing()
+        if self.active_cell_index:
+            return self.cell_widgets[self.active_cell_index - 1].is_dirty
+        return self.data_table.has_content()
+
+    def _has_data(self) -> bool:
+        """Anything a new file would erase (GitHub #20): recorded cells, entered data or
+        results.
+        """
+        self.data_table.end_editing()
+        if any(True for _ in self.repo):
+            return True
+        return self.data_table.has_content() or not self.param_table.is_empty()
+
+    def _confirm(self, title: str, question: str) -> bool:
+        buttons = QtWidgets.QMessageBox.StandardButton
+        reply = QtWidgets.QMessageBox.question(
+            self,
+            title,
+            question,
+            buttons.Yes | buttons.No,
+            buttons.No,
+        )
+        return reply == buttons.Yes
 
     def plot_data(self, cell: int):
         return self.plot_service.plot_cell(cell=cell, repo=self.repo)
@@ -1008,42 +1105,121 @@ class RnSApp(QtWidgets.QMainWindow):
         if self.active_cell_index == cell:
             self.set_active_cell(0)
 
-    def save_cell_data(self):
-        options = QtWidgets.QFileDialog.Options()
-        options |= QtWidgets.QFileDialog.DontUseNativeDialog
-        start_dir = self._get_initial_directory()
+    # ----- Files -----
+    def _set_current_file(self, path: str | None) -> None:
+        self.current_file = path
+        title = f"RnSApp — {__version__}"
+        self.setWindowTitle(f"{title} — {os.path.basename(path)}" if path else title)
+
+    def _ask_save_path(self, title: str, initial: str) -> str | None:
+        options = QtWidgets.QFileDialog.Option.DontUseNativeDialog
         file_name, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
-            "Save Cell Data",
-            start_dir,
-            "Excel Files (*.xlsx);;All Files (*)",
+            title,
+            initial,
+            XLSX_FILTER,
             options=options,
         )
         if not file_name:
-            return
+            return None
+        if file_name.lower().endswith(".xlsx"):
+            return file_name
+        # The dialog asked about replacing the name without the extension, not this one.
+        file_name += ".xlsx"
+        question = f"Файл {os.path.basename(file_name)} уже существует. Заменить его?"
+        if os.path.exists(file_name) and not self._confirm(title, question):
+            return None
+        return file_name
+
+    def _ask_open_path(self, title: str) -> str | None:
+        file_name, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            title,
+            self._get_initial_directory(),
+            XLSX_FILTER,
+            options=QtWidgets.QFileDialog.Option.DontUseNativeDialog,
+        )
+        return file_name or None
+
+    def _read_cells(
+        self,
+        file_name: str,
+    ) -> tuple[list[dict[str, Any]], list[str]] | None:
+        """The file's recorded cells and remarks; None if there are none, the user
+        already knows why.
+        """
+        try:
+            items, errors = self.excel_io.load(file_name)
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(
+                self,
+                "Ошибка чтения",
+                f"Не удалось прочитать файл: {e}",
+            )
+            logger.exception("Cannot read %s", file_name)
+            return None
+        if not items:
+            text = "\n".join(["В файле нет записанных ячеек.", *errors])
+            QtWidgets.QMessageBox.warning(self, "Нет данных", text)
+            return None
         self._remember_path(file_name)
+        return items, errors
+
+    def create_new(self) -> None:
+        if not self._has_data() or self._confirm(
+            "Создать",
+            "Все текущие данные будут очищены, продолжить?",
+        ):
+            self._clear_document()
+
+    def _clear_document(self) -> None:
+        """Clear the document and keep calculation settings."""
+        self.repo.clear()
+        self.cell_grid.reset()
+        self.clear_means()
+        self.clean_all()
+        self.data_table.reset()
+        self._set_current_file(None)
+
+    def save_file(self) -> None:
+        """Write to the file opened or saved before; ask for a name if there is none."""
+        if self.current_file:
+            self._write_file(self.current_file)
+        else:
+            self.save_cell_data()
+
+    def save_cell_data(self) -> None:
+        initial = self.current_file or self._get_initial_directory()
+        file_name = self._ask_save_path("Сохранить как", initial)
+        if file_name:
+            self._write_file(file_name)
+
+    def _write_file(self, file_name: str) -> None:
         self.data_table.sync_sample_size_columns()
         init_data = [
             (cell.name.text(), cell.drift.text(), cell.rns.text(), cell.rns_error.text()) for cell in self.cell_widgets
         ]
-        self.excel_io.save(
-            file_name=file_name,
-            cell_grid_values=init_data,
-            repo=self.repo,
-        )
+        try:
+            self.excel_io.save(
+                file_name=file_name,
+                cell_grid_values=init_data,
+                repo=self.repo,
+            )
+        except Exception as e:
+            text = f"Не удалось сохранить файл: {e}\nЗакройте файл и повторите."
+            QtWidgets.QMessageBox.critical(self, "Ошибка сохранения", text)
+            logger.exception("Cannot write %s", file_name)
+            return
+        self._remember_path(file_name)
+        self._set_current_file(file_name)
 
     def create_template(self):
-        start_dir = self._get_initial_directory()
-        file_name, _ = QtWidgets.QFileDialog.getSaveFileName(
-            self,
+        file_name = self._ask_save_path(
             "Сохранить шаблон",
-            start_dir,
-            "Excel Files (*.xlsx);;All Files (*)",
+            self._get_initial_directory(),
         )
         if not file_name:
             return
-        if not file_name.endswith(".xlsx"):
-            file_name += ".xlsx"
         self.data_table.sync_sample_size_columns()
 
         rows: list[dict] = []
@@ -1100,15 +1276,7 @@ class RnSApp(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.information(self, "Готово", "Шаблон сохранён.")
 
     def open_template(self):
-        options = QtWidgets.QFileDialog.Options()
-        start_dir = self._get_initial_directory()
-        file_name, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self,
-            "Открыть шаблон",
-            start_dir,
-            "Excel Files (*.xlsx);;All Files (*)",
-            options=options,
-        )
+        file_name = self._ask_open_path("Открыть шаблон")
         if not file_name:
             return
         self._remember_path(file_name)
@@ -1138,6 +1306,85 @@ class RnSApp(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, "Шаблон загружен с предупреждениями", "\n".join(errors))
         else:
             QtWidgets.QMessageBox.information(self, "Готово", "Шаблон загружен.")
+
+    # ----- Recorded cells -----
+    def open_cell(self, cell: int) -> None:
+        """Confirm unsaved changes before switching cells."""
+        question = "Текущие изменения будут потеряны, продолжить?"
+        if not self._has_unrecorded_changes() or self._confirm(
+            "Показать данные",
+            question,
+        ):
+            self.reload_tables_from_cell_data(cell)
+
+    def show_next_cell(self) -> None:
+        recorded = sorted(item.cell for item in self.repo)
+        if not recorded:
+            return
+        following = (cell for cell in recorded if cell > (self.active_cell_index or 0))
+        cell = next(following, recorded[0])
+        if cell != self.active_cell_index:
+            self.open_cell(cell)
+
+    def rewrite_active_cell(self) -> None:
+        if self.active_cell_index:
+            self.cell_widgets[self.active_cell_index - 1].openRewriteDataDialog()
+        else:
+            text = "Сначала покажите данные ячейки или запишите её."
+            QtWidgets.QMessageBox.information(self, "Нет открытой ячейки", text)
+
+    def restore_plot_scale(self) -> None:
+        """Show all the data, like the «A» button in the corner of the plot."""
+        self.plot.getPlotItem().enableAutoRange()
+
+    def import_cell(self, cell: int) -> None:
+        """Import one recorded cell into the selected position."""
+        title = "Импорт из файла"
+        file_name = self._ask_open_path(title)
+        content = self._read_cells(file_name) if file_name else None
+        if content is None:
+            return
+        items, errors = content
+        if errors:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Файл прочитался с ошибками",
+                "\n".join(errors),
+            )
+        dialog = CellImportDialog(items, self)
+        dialog.exec()
+        selected = dialog.selected_item
+        dialog.deleteLater()
+        if selected is None:
+            return
+        replaced = self.repo.get(cell=cell)
+        question = f"Данные ячейки №{cell} будут заменены, продолжить?"
+        if replaced is not None and not self._confirm(title, question):
+            return
+        was_active = self.active_cell_index == cell
+        if replaced is not None:
+            self.clear_saved_cell(cell)
+        name = unique_name(selected["name"], [item.name for item in self.repo])
+        self._add_recorded_cell({**selected, "cell": cell, "name": name})
+        if was_active:
+            self.reload_tables_from_cell_data(cell)
+
+    def _add_recorded_cell(self, data: Mapping[str, Any]) -> None:
+        """Record a cell read from a file and show it in «Запись»."""
+        item = self.repo.update_or_create_item(**data)
+        self.cell_grid.ensure_count(item.cell)
+        cell_widget = self.cell_widgets[item.cell - 1]
+        cell_widget.name.setText(item.name)
+        cell_widget.set_summary(
+            drift=item.drift,
+            rns=item.rns,
+            rns_error=item.rns_error,
+        )
+        cell_widget.updateUI()
+        blocker = QtCore.QSignalBlocker(cell_widget.mean_excluded_checkbox)
+        cell_widget.mean_excluded_checkbox.setChecked(bool(item.mean_excluded))
+        del blocker
+        self.calculate_means()
 
     def reload_tables_from_cell_data(self, cell: int):
         cell_data = self.repo.get(cell=cell)
@@ -1178,68 +1425,37 @@ class RnSApp(QtWidgets.QMainWindow):
                 if not is_active:
                     cw.set_dirty(False)
 
-    def load_cell_data(self):
-        reply = QtWidgets.QMessageBox.question(
-            self,
-            "Загрузка данных их файла",
-            "Все текущие данные будут очищены, продолжить?",
-            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
-            QtWidgets.QMessageBox.No,
-        )
-        if reply != QtWidgets.QMessageBox.Yes:
+    def load_cell_data(self) -> None:
+        question = "Все текущие данные будут очищены, продолжить?"
+        if self._has_data() and not self._confirm("Открыть файл", question):
             return
-        for cell in self.cell_widgets:
-            cell.clear()
-        self.repo.clear()
-        self.clear_means()
-        self.clean_all()
-        self.set_active_cell(0)
-
-        options = QtWidgets.QFileDialog.Options()
-        start_dir = self._get_initial_directory()
-        fileName, _ = QtWidgets.QFileDialog.getOpenFileName(
-            None, "Выберите файл XLSX", start_dir, "Excel Files (*.xlsx);;All Files (*)", options=options
-        )
-        if not fileName:
+        file_name = self._ask_open_path("Открыть файл")
+        content = self._read_cells(file_name) if file_name else None
+        if content is None:
             return
-        self._remember_path(fileName)
-
-        is_some_errors = False
-        some_errors_text = ""
+        items, errors = content
+        self._clear_document()
         try:
-            items, errors = self.excel_io.load(fileName)
-            first_cell = None
-            for kw in items:
-                cell_item = self.repo.update_or_create_item(**kw)
-                if first_cell is None:
-                    first_cell = cell_item.cell
-                self.cell_grid.ensure_count(cell_item.cell)
-                cell_widget = self.cell_widgets[cell_item.cell - 1]
-                cell_widget.name.setText(cell_item.name)
-                cell_widget.set_summary(
-                    drift=cell_item.drift,
-                    rns=cell_item.rns,
-                    rns_error=getattr(cell_item, "rns_error", 0),
-                )
-                cell_widget.updateUI()
-                blocker = QtCore.QSignalBlocker(cell_widget.mean_excluded_checkbox)
-                cell_widget.mean_excluded_checkbox.setChecked(bool(getattr(cell_item, "mean_excluded", False)))
-                del blocker
-                self.calculate_means()
-
-            # Load first imported cell into current tables (so ParamTable shows S_real_* etc.)
-            if first_cell is not None:
-                self.reload_tables_from_cell_data(first_cell)
-
-            if errors:
-                is_some_errors = True
-                some_errors_text = "\n".join(errors)
+            for data in items:
+                self._add_recorded_cell(data)
+            # The first cell goes to the tables, so its results are seen at once
+            self.reload_tables_from_cell_data(items[0]["cell"])
         except Exception as e:
-            QtWidgets.QMessageBox.critical(self, "Ошибка чтения", f"Возникли ошибки чтения файла: {str(e)}")
-            logger.exception(f"{e}", exc_info=True)
+            QtWidgets.QMessageBox.critical(
+                self,
+                "Ошибка чтения",
+                f"Возникли ошибки чтения файла: {e}",
+            )
+            logger.exception("Cannot show the cells of %s", file_name)
             return
-
-        if is_some_errors:
-            QtWidgets.QMessageBox.warning(self, "Файл прочитался с ошибками", some_errors_text)
+        if errors:
+            # No current file: Ctrl+S would replace the original with the part that was
+            # read.
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Файл прочитался с ошибками",
+                "\n".join(errors),
+            )
             return
+        self._set_current_file(file_name)
         QtWidgets.QMessageBox.information(self, "Файл успешно прочитан", "Все данные успешно загружены")

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 THEME_SETTINGS_KEY = "Appearance/theme"
 _NATIVE_STYLE = "rnsNativeStyle"
 _NATIVE_PALETTE = "rnsNativePalette"
+_DARK_ICONS = Path(__file__).resolve().parents[1] / "assets" / "theme-dark"
 
 
 class Theme(StrEnum):
@@ -70,9 +71,24 @@ class WidgetColors:
 
 
 @dataclass(frozen=True)
+class ButtonColors:
+    """A coloured button; the text stays readable (4.5:1) on every background."""
+
+    background: str
+    hover: str
+    pressed: str
+    border: str
+    focus: str
+    text: str
+    disabled_background: str
+    disabled_text: str
+
+
+@dataclass(frozen=True)
 class Appearance:
     plot: PlotColors
     table: TableColors
+    calculate_button: ButtonColors
     active_cell: str
     release_accent: str
     release_background: str
@@ -108,6 +124,16 @@ _DEFAULT = Appearance(
         ),
     ),
     table=TableColors("#ffffff", "#000000", "#f56b6b", "#ffffff", "#000000"),
+    calculate_button=ButtonColors(
+        background="#ffc6c6",
+        hover="#ffd9d9",
+        pressed="#eda6a6",
+        border="#c98c8c",
+        focus="#a12c2c",
+        text="#3b1212",
+        disabled_background="#f3e3e3",
+        disabled_text="#735656",
+    ),
     active_cell="#ffe6eb",
     release_accent="#d35400",
     release_background="#ffff00",
@@ -171,6 +197,16 @@ APPEARANCES = {
             accent_text="#20160a",
         ),
         table=TableColors(None, None, "#6d2e39", "#ffe4e8", "#515151"),
+        calculate_button=ButtonColors(
+            background="#bc7c7c",
+            hover="#cc9090",
+            pressed="#a96b6b",
+            border="#8d5c5c",
+            focus="#ffffff",
+            text="#1c0909",
+            disabled_background="#564545",
+            disabled_text="#cdb9b9",
+        ),
         active_cell="#57353d",
         release_accent="#ffb557",
         release_background="#61401b",
@@ -287,13 +323,51 @@ ads--CTitleBarButton:hover, #tabCloseButton:hover {{ background: {colors.border}
 """
     )
     if theme is Theme.DARK:
-        assets = Path(__file__).resolve().parents[1] / "assets"
-        icons = (assets / "theme-dark").as_posix()
-        for selector, icon in (
-            ("tabsMenuButton", "tabs-menu-button"),
-            ("dockAreaCloseButton", "close-button"),
-            ("tabCloseButton", "close-button"),
-            ("detachGroupButton", "detach-button"),
-        ):
-            sheet += f'#{selector} {{ qproperty-icon: url("{icons}/{icon}.svg"); }}\n'
+        sheet += _dark_dock_icons(colors)
     return sheet
+
+
+def _dark_dock_icons(colors: WidgetColors) -> str:
+    """Light icons for the dark title bars.
+
+    QtAds draws its own dark icons: right for the orange active tab, lost on a dark
+    title bar. A button whose light icon file is missing gets a light background.
+    """
+    rules = ""
+    for selector, icon in (
+        ("tabsMenuButton", "tabs-menu-button"),
+        ("dockAreaCloseButton", "close-button"),
+        ("tabCloseButton", "close-button"),
+        ("detachGroupButton", "detach-button"),
+    ):
+        path = _DARK_ICONS / f"{icon}.svg"
+        if path.is_file():
+            url = path.as_posix()
+            rules += f'#{selector} {{ qproperty-icon: url("{url}"); }}\n'
+        else:
+            rules += f"#{selector} {{ background: {colors.muted}; }}\n"
+            rules += f"#{selector}:hover {{ background: {colors.text}; }}\n"
+    active_close = 'ads--CDockWidgetTab[activeTab="true"] > #tabCloseButton'
+    return f"""{rules}
+{active_close} {{
+    background: none; qproperty-icon: url(:/ads/images/close-button.svg);
+}}
+{active_close}:hover {{ background: rgba(255, 255, 255, 96); }}
+"""
+
+
+def calculate_button_stylesheet(theme: Theme) -> str:
+    """The highlighted «Рассчитать» (GitHub #20), as tall as its plain neighbours."""
+    colors = APPEARANCES[theme].calculate_button
+    return f"""
+QPushButton {{
+    background-color: {colors.background}; color: {colors.text};
+    border: 1px solid {colors.border}; border-radius: 3px; padding: 3px 12px;
+}}
+QPushButton:hover {{ background-color: {colors.hover}; }}
+QPushButton:pressed {{ background-color: {colors.pressed}; }}
+QPushButton:focus {{ border: 2px solid {colors.focus}; padding: 2px 11px; }}
+QPushButton:disabled {{
+    background-color: {colors.disabled_background}; color: {colors.disabled_text};
+}}
+"""

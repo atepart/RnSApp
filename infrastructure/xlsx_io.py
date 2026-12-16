@@ -1,5 +1,8 @@
 import contextlib
+import io
 import re
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -13,6 +16,7 @@ from openpyxl.drawing.line import LineProperties
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
 from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 
 from domain.cell_layout import CELLS_PER_ROW, split_into_rows
 from domain.constants import BLUE, RED, DataTableColumns, ParamTableColumns
@@ -28,6 +32,7 @@ from domain.utils import (
     drop_nans,
     linear_fit,
 )
+from infrastructure.xlsx_result_errors import ERROR_PERCENT_HEADERS, drift_error_formula, error_percent_formula
 from infrastructure.xlsx_sample_drift import (
     SAMPLE_DRIFT_HEADERS,
     SampleDriftRefs,
@@ -35,9 +40,21 @@ from infrastructure.xlsx_sample_drift import (
     write_sample_drift_row,
 )
 
-# Size of the chart on a cell sheet, in columns and rows from its top-left corner (L-Q x 4-22 in release 111).
-CHART_WIDTH_COLUMNS = 6
+# Size of the chart on a cell sheet, in columns and rows from its top-left corner (N-T x
+# 4-22).
+CHART_WIDTH_COLUMNS = 7
 CHART_HEIGHT_ROWS = 19
+
+# Rows under a cell name on «Cells data» (drift, RnS, RnS error): decimals, unit and the
+# number format showing both.
+# Units are literal text, so cells stay numeric. "%" is escaped, not quoted: to Excel
+# both are plain text,
+# but macOS Quick Look multiplies the value by 100 when it meets a quoted "%".
+SUMMARY_ROWS: Tuple[Tuple[int, str, str], ...] = (
+    (3, "мкм", '0.000" мкм"'),
+    (0, "Ω·мкм²", '0" Ω·мкм²"'),
+    (2, "%", '0.00" "\\%'),
+)
 
 
 def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]], columns: int = CELLS_PER_ROW):
@@ -72,18 +89,24 @@ def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]], column
                     return val
         return val
 
+    # Longest text each column shows; units come from number formats, so cell values
+    # alone are too short
+    max_lengths: Dict[int, int] = {}
     for row_ind, row in enumerate(output, 1):
+        line = (row_ind - 1) % row_group_size
+        is_header = line == 0
         for col_ind, coll in enumerate(row, 1):
-            is_header = (row_ind - 1) % row_group_size == 0
             value = coll
             if not is_header:
                 num = _maybe_numeric(coll)
                 value = None if num in (None, "") else num
             cell = ws_cells.cell(row=row_ind, column=col_ind, value=value)
             cell.alignment = Alignment(horizontal="center", vertical="center")
-            # format floats to 3 decimals
-            if not is_header and isinstance(value, float):
-                cell.number_format = "0.000"
+            shown = "" if value is None else str(value)
+            if not is_header and isinstance(value, (int, float)):
+                decimals, unit, cell.number_format = SUMMARY_ROWS[line - 1]
+                shown = f"{value:.{decimals}f} {unit}"
+            max_lengths[col_ind] = max(max_lengths.get(col_ind, 0), len(shown))
             if is_header:
                 cell.border = Border(
                     right=Side(style="thick"), left=Side(style="thick"), top=Side("thick"), bottom=Side(style="thick")
@@ -98,19 +121,10 @@ def _export_cells_grid(ws_cells, cell_grid_values: List[Tuple[str, ...]], column
         ws_cells.row_dimensions[row[0].row].height = 21
 
     # Autofit columns so long cell names/values are fully visible
-    def _autofit(col_idx: int, extra: int = 2, min_width: int = 12):
-        max_len = 0
-        for r in range(1, ws_cells.max_row + 1):
-            val = ws_cells.cell(row=r, column=col_idx).value
-            if val is None:
-                continue
-            max_len = max(max_len, len(str(val)))
-        if max_len == 0:
-            return
-        ws_cells.column_dimensions[get_column_letter(col_idx)].width = max(max_len + extra, min_width)
-
-    for col_idx in range(1, ws_cells.max_column + 1):
-        _autofit(col_idx)
+    for col_idx, max_len in max_lengths.items():
+        if max_len:
+            column = ws_cells.column_dimensions[get_column_letter(col_idx)]
+            column.width = max(max_len + 2, 12)
 
 
 _SANITIZE_MAP = {
@@ -161,6 +175,47 @@ def _compose_cell_sheet_title(cell_index: int, name: str, existing: List[str]) -
         title = (base[: max(0, 31 - len(suf))] + suf) if len(base) + len(suf) > 31 else base + suf
         suffix += 1
     return title
+
+
+def _result_columns(
+    ws: Worksheet,
+    results_start_col: int,
+    results_params: list[ParamTableColumns],
+) -> tuple[dict[ParamTableColumns, int], dict[ParamTableColumns, int], int]:
+    """Place percentages next to their errors and return the first free column."""
+    result_col_idx: Dict[ParamTableColumns, int] = {}
+    error_percent_col_idx: Dict[ParamTableColumns, int] = {}
+    next_col = results_start_col
+    for param in results_params:
+        result_col_idx[param] = next_col
+        next_col += 1
+        if param in ERROR_PERCENT_HEADERS:
+            error_percent_col_idx[param] = next_col
+            next_col += 1
+
+    for param, col_idx in error_percent_col_idx.items():
+        hcell = ws.cell(row=1, column=col_idx, value=ERROR_PERCENT_HEADERS[param])
+        hcell.font = Font(bold=True)
+        hcell.border = Border(bottom=Side(style="medium"))
+        hcell.alignment = Alignment(horizontal="center", vertical="center")
+
+    return result_col_idx, error_percent_col_idx, next_col
+
+
+def _write_error_percentages(
+    ws: Worksheet,
+    row: int,
+    columns: dict[ParamTableColumns, int],
+    ref: Callable[[ParamTableColumns], str],
+) -> None:
+    for error, base in (
+        (ParamTableColumns.DRIFT_ERROR, ParamTableColumns.DRIFT),
+        (ParamTableColumns.RNS_ERROR, ParamTableColumns.RNS),
+    ):
+        cell = ws.cell(row=row, column=columns[error])
+        cell.value = error_percent_formula(ref(error), ref(base))
+        cell.number_format = "0.00"
+        cell.alignment = Alignment(horizontal="center", vertical="center")
 
 
 class XlsxCellIO(CellDataIO):
@@ -276,8 +331,11 @@ class XlsxCellIO(CellDataIO):
 
             # Results header placed to the right with a gap column
             results_start_col = sample_drift_col + len(SAMPLE_DRIFT_HEADERS) + 1
-            for i, param in enumerate(results_params, start=0):
-                hcell = ws.cell(row=1, column=results_start_col + i, value=param.name)
+            result_col_idx, error_percent_col_idx, mean_excluded_col = _result_columns(
+                ws, results_start_col, results_params
+            )
+            for param in results_params:
+                hcell = ws.cell(row=1, column=result_col_idx[param], value=param.name)
                 hcell.font = Font(bold=True)
                 hcell.border = Border(bottom=Side(style="medium"))
                 hcell.alignment = Alignment(horizontal="center", vertical="center")
@@ -285,12 +343,11 @@ class XlsxCellIO(CellDataIO):
                 # Value row (2)
                 raw_value = getattr(cell_data, param.slug, "")
                 value = _coerce_value(raw_value, param.dtype)
-                vcell = ws.cell(row=2, column=results_start_col + i, value=value)
+                vcell = ws.cell(row=2, column=result_col_idx[param], value=value)
                 vcell.alignment = Alignment(horizontal="center", vertical="center")
                 if param.dtype is float and value not in (None, ""):
                     vcell.number_format = "0.000"
 
-            mean_excluded_col = results_start_col + len(results_params)
             hcell = ws.cell(row=1, column=mean_excluded_col, value=MEAN_EXCLUDED_HEADER)
             hcell.font = Font(bold=True)
             hcell.border = Border(bottom=Side(style="medium"))
@@ -328,10 +385,8 @@ class XlsxCellIO(CellDataIO):
 
             for col_idx in range(1, sample_drift_col + len(SAMPLE_DRIFT_HEADERS)):
                 _autofit(col_idx)
-            for i, _ in enumerate(results_params, start=0):
-                _autofit(results_start_col + i)
-            _autofit(mean_excluded_col)
-            _autofit(mode_col)
+            for col_idx in range(results_start_col, mode_col + 1):
+                _autofit(col_idx)
 
             # Column mapping for clarity (Excel letters)
             results_row = 2
@@ -341,7 +396,6 @@ class XlsxCellIO(CellDataIO):
                 if export_col_position.get(col.index)
             }
             data_col_letter = {col: get_column_letter(idx) for col, idx in data_col_idx.items()}
-            result_col_idx = {param: results_start_col + i for i, param in enumerate(results_params)}
             result_col_letter = {param: get_column_letter(idx) for param, idx in result_col_idx.items()}
 
             def data_ref(
@@ -443,6 +497,25 @@ class XlsxCellIO(CellDataIO):
                 std_expr = f"SQRT({variance_sum}/{cnt})"
                 rns_error_cell.value = f'=IF({cnt}=0,"",IFERROR({std_expr},""))'
                 rns_error_cell.number_format = "0.000"
+
+            # «Ошибка ухода (мкм)» column: deviations of the samples from the fitted
+            # total drift
+            deviation_letter = get_column_letter(sample_drift_col + 1)
+            drift_error_cell = ws.cell(
+                row=results_row,
+                column=result_col_idx[ParamTableColumns.DRIFT_ERROR],
+            )
+            drift_error_cell.value = drift_error_formula(
+                f"{deviation_letter}2:{deviation_letter}{data_max_row}",
+            )
+            drift_error_cell.number_format = "0.000"
+
+            _write_error_percentages(
+                ws,
+                results_row,
+                error_percent_col_idx,
+                result_ref,
+            )
 
             s_real_c1_cell = ws.cell(row=results_row, column=result_col_idx[ParamTableColumns.S_REAL_CUSTOM1])
             s_real_c1_cell.value = (
@@ -571,12 +644,11 @@ class XlsxCellIO(CellDataIO):
                 # Show only markers (points) to avoid spurious lines/series
                 chart.scatterStyle = "marker"
                 chart.style = 2
+                chart.legend = None
                 chart.x_axis.title = "Диаметр ACAD (μm)"
                 chart.y_axis.title = "Rn^-0.5"
-                # Title/legend and axes styling
+                # Title and axes styling
                 with contextlib.suppress(Exception):
-                    chart.legend.position = "r"  # right, outside plot area
-                    chart.legend.overlay = False
                     # put chart title outside overlay
                     if hasattr(chart, "title") and hasattr(chart.title, "overlay"):
                         chart.title.overlay = False
@@ -672,9 +744,12 @@ class XlsxCellIO(CellDataIO):
                 # Chart creation should not break export
                 pass
 
-        if not file_name.endswith(".xlsx"):
+        if not file_name.lower().endswith(".xlsx"):
             file_name += ".xlsx"
-        wb.save(filename=file_name)
+        # Built in memory first: an error must not leave the replaced file half-written.
+        content = io.BytesIO()
+        wb.save(content)
+        Path(file_name).write_bytes(content.getvalue())
 
     def load(self, file_name: str) -> Tuple[List[Dict[str, Any]], List[str]]:
         wb = openpyxl.load_workbook(file_name)

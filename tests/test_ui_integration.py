@@ -20,6 +20,8 @@ from ui.widgets import TableWidgetItem
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+ASK_NAME = "ui.widgets.cell.ask_name"
+
 
 class RealUiWorkflowTests(unittest.TestCase):
     @classmethod
@@ -58,15 +60,21 @@ class RealUiWorkflowTests(unittest.TestCase):
         self.app.processEvents()
 
     def tearDown(self):
-        export_dialog = self.window.plot.scene().exportDialog
-        if export_dialog is not None:
-            export_dialog.close()
-            export_dialog.deleteLater()
-            self.window.plot.scene().exportDialog = None
         self.window.close()
         self.window.deleteLater()
         QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)
         self.app.processEvents()
+
+    def select_exporter(self, kind: type) -> object:
+        dialog = self.window.plot.scene().exportDialog
+        dialog.updateItemList(select=self.window.plot.getPlotItem())
+        formats = dialog.ui.formatList
+        for row in range(formats.count()):
+            if formats.item(row).expClass is kind:
+                formats.setCurrentRow(row)
+                dialog.selectBox.hide()  # as in exportClicked()
+                return dialog.currentExporter
+        raise AssertionError(f"Missing export format {kind}")
 
     def test_calculate_record_plot_export_and_save(self):
         assert self.window.planned_drift.value() == 0.45
@@ -97,7 +105,7 @@ class RealUiWorkflowTests(unittest.TestCase):
 
         cell = self.window.cell_widgets[0]
         long_name = "Ordinary integration cell with a long legend name"
-        with mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=(long_name, True)):
+        with mock.patch(ASK_NAME, return_value=(long_name, True)):
             QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
         self.app.processEvents()
         assert self.repo.get(cell=1) is not None
@@ -109,9 +117,9 @@ class RealUiWorkflowTests(unittest.TestCase):
         assert self.window.grab().save(str(self.artifact_dir / "02-recorded-cell-and-legend.png"))
 
         plot_export = self.artifact_dir / "03-large-font-plot-export.png"
-        exporter = ImageExporter(self.window.plot.getPlotItem())
+        exporter = self.select_exporter(ImageExporter)
         exporter.parameters()["width"] = 1800
-        image = self.window.plot_service.export_visual(exporter, exporter.export, toBytes=True)
+        image = exporter.export(toBytes=True)
         assert image.save(str(plot_export))
         QtWidgets.QApplication.clipboard().setImage(image)
         assert not QtWidgets.QApplication.clipboard().image().isNull()
@@ -170,8 +178,7 @@ class RealUiWorkflowTests(unittest.TestCase):
         click(window.result_button, left_button)
         cell = window.cell_widgets[0]
         # A user can name a saved cell "Fit". It must not replace the current fit.
-        dialog = QtWidgets.QInputDialog
-        with mock.patch.object(dialog, "getText", return_value=("Fit", True)):
+        with mock.patch(ASK_NAME, return_value=("Fit", True)):
             click(cell.writeButton, left_button)
         cell.checkbox.click()
         plot_item = window.plot.getPlotItem()
@@ -210,13 +217,12 @@ class RealUiWorkflowTests(unittest.TestCase):
                     color = pen.color() if pen else item.opts["symbolBrush"].color()
                     assert (color.lightness() > 128) == (theme is Theme.DARK)
             if theme is Theme.DARK:
-                png = ImageExporter(plot_item)
-                image = window.plot_service.export_visual(png, png.export, toBytes=True)
+                png = self.select_exporter(ImageExporter)
+                image = png.export(toBytes=True)
                 assert image.pixelColor(0, 0) == background
                 assert image.save(str(self.artifact_dir / "theme-dark-export.png"))
-                svg = SVGExporter(plot_item)
-                export = window.plot_service.export_visual
-                markup = export(svg, svg.export, toBytes=True)
+                svg = self.select_exporter(SVGExporter)
+                markup = svg.export(toBytes=True)
                 assert f'fill="{background.name()}"'.encode() in markup
             screenshot = self.artifact_dir / f"theme-{theme.value}.png"
             assert window.grab().save(str(screenshot))
@@ -331,7 +337,7 @@ class RealUiWorkflowTests(unittest.TestCase):
         data.setItem(2, DataTableColumns.RESISTANCE.index, TableWidgetItem("2,5"))
         cell = self.window.cell_widgets[0]
         with (
-            mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=("A", True)),
+            mock.patch(ASK_NAME, return_value=("A", True)),
             mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
         ):
             QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
@@ -345,7 +351,7 @@ class RealUiWorkflowTests(unittest.TestCase):
         self.window.data_table.setItem(1, DataTableColumns.DIAMETER.index, TableWidgetItem("2,,0"))
         cell = self.window.cell_widgets[0]
         with (
-            mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=("A", True)) as get_text,
+            mock.patch(ASK_NAME, return_value=("A", True)) as get_text,
             mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
         ):
             QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
@@ -360,6 +366,11 @@ class RealUiWorkflowTests(unittest.TestCase):
         row, column, _, _ = layout.getItemPosition(layout.indexOf(widget))
         return row, column
 
+    def _assert_add_button_under_the_cells(self, window: RnSApp, row: int) -> None:
+        layout = window.cell_grid.layout()
+        position = layout.getItemPosition(layout.indexOf(window.cell_grid.add_button))
+        assert position == (row, 0, 1, 3)  # as wide as the three cells
+
     def _click_add_cells(self) -> None:
         QtTest.QTest.mouseClick(self.window.cell_grid.add_button, QtCore.Qt.MouseButton.LeftButton)
         self.app.processEvents()
@@ -370,12 +381,11 @@ class RealUiWorkflowTests(unittest.TestCase):
         assert [cell.index for cell in cells] == [1, 2, 3, 4, 5, 6]
         positions = [self._cell_grid_position(self.window, cell) for cell in cells]
         assert positions == [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]
-        assert add_button.text() == "Добавить ячейки"
+        assert add_button.text() == "+"
         assert add_button.isVisible()
-        assert self._cell_grid_position(self.window, add_button) == (2, 0)
+        self._assert_add_button_under_the_cells(self.window, row=2)
 
     def test_add_cells_button_adds_a_themed_row_after_the_last_cell(self) -> None:
-        add_button = self.window.cell_grid.add_button
         self.window.set_theme(Theme.DARK)
         try:
             self._click_add_cells()
@@ -383,7 +393,7 @@ class RealUiWorkflowTests(unittest.TestCase):
             assert [cell.index for cell in cells] == list(range(1, 10))
             new_cells = cells[6:]
             assert [self._cell_grid_position(self.window, cell) for cell in new_cells] == [(2, 0), (2, 1), (2, 2)]
-            assert self._cell_grid_position(self.window, add_button) == (3, 0)
+            self._assert_add_button_under_the_cells(self.window, row=3)
             for cell in new_cells:
                 assert cell.isVisible()
                 assert cell.writeButton.isVisible()
@@ -397,7 +407,7 @@ class RealUiWorkflowTests(unittest.TestCase):
             self._click_add_cells()
             assert len(self.window.cell_widgets) == 12
             assert self._cell_grid_position(self.window, self.window.cell_widgets[-1]) == (3, 2)
-            assert self._cell_grid_position(self.window, add_button) == (4, 0)
+            self._assert_add_button_under_the_cells(self.window, row=4)
         finally:
             self.window.set_theme(Theme.DEFAULT)
 
@@ -407,7 +417,7 @@ class RealUiWorkflowTests(unittest.TestCase):
         cell = self.window.cell_widgets[7]
         assert cell.index == 8
         with (
-            mock.patch.object(QtWidgets.QInputDialog, "getText", return_value=("Eighth", True)),
+            mock.patch(ASK_NAME, return_value=("Eighth", True)),
             mock.patch.object(QtWidgets.QMessageBox, "warning") as warning,
         ):
             QtTest.QTest.mouseClick(cell.writeButton, QtCore.Qt.MouseButton.LeftButton)
@@ -463,7 +473,7 @@ class RealUiWorkflowTests(unittest.TestCase):
             assert reopened.repo.get(cell=8).name == "Eighth"
             assert reopened.active_cell_index == 8
             assert self._cell_grid_position(reopened, restored[7]) == (2, 1)
-            assert self._cell_grid_position(reopened, reopened.cell_grid.add_button) == (3, 0)
+            self._assert_add_button_under_the_cells(reopened, row=3)
         finally:
             reopened.close()
             reopened.deleteLater()
@@ -494,9 +504,9 @@ class RealUiWorkflowTests(unittest.TestCase):
 
     def test_toolbar_puts_functional_buttons_first_and_appearance_last(self) -> None:
         assert self._toolbar_texts() == [
+            "Файл",
             "Ввод: Диаметр",
-            "Создать шаблон",
-            "Восстановить виджеты",
+            "Шаблон",
             "Виджеты",
             "Масштаб",
             "Тема",

@@ -64,7 +64,8 @@ class XlsxLinearFitTests(unittest.TestCase):
             XlsxCellIO().save(str(output), [("Cell 1", "Ordinary", "")], repo)
             sheet = openpyxl.load_workbook(output).worksheets[1]
             headers = {cell.value: cell.column for cell in sheet[1] if cell.value}
-            assert headers[ParamTableColumns.SLOPE.name] == 15  # after K-M drift columns and a gap
+            # after K-L drift columns and a gap
+            assert headers[ParamTableColumns.SLOPE.name] == 14
             assert sheet.cell(2, headers[ParamTableColumns.SLOPE.name]).value == (
                 '=IF(COUNT(J2:J5)<2,"",IFERROR(SLOPE(J2:J5,D2:D5),""))'
             )
@@ -84,7 +85,7 @@ class XlsxLinearFitTests(unittest.TestCase):
             headers = {cell.value: cell.column for cell in sheet[1] if cell.value}
             anchor = sheet._charts[0].anchor
             assert anchor._from.col == headers[ParamTableColumns.SLOPE.name] - 1
-            assert anchor.to.col - anchor._from.col == 6  # L-Q in release 111
+            assert anchor.to.col - anchor._from.col == 7  # N-T
             assert anchor.to.row - anchor._from.row == 19
 
     def test_final_ui_row_is_in_formulas_and_chart(self) -> None:

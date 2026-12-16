@@ -30,6 +30,12 @@ class StyledExportDialog(pg_export_dialog.ExportDialog):
     def __init__(self, scene, plot_service) -> None:
         self.plot_service = plot_service
         super().__init__(scene)
+        self.setParent(plot_service.plot, QtCore.Qt.WindowType.Window)
+
+    def close(self) -> None:
+        # The next show rebuilds the list. Retire the last format, too.
+        self.ui.formatList.clear()
+        super().close()
 
     def exportFormatChanged(self, item, prev):  # noqa: N802 - Qt override
         super().exportFormatChanged(item, prev)

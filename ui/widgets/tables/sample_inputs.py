@@ -41,7 +41,8 @@ def read_sample_inputs(table: DataTable) -> list[SampleInput]:
 
 def apply_input_corrections(table: DataTable, corrections: Iterable[InputCorrection]) -> None:
     """Write normalized numbers back so the user sees exactly what is calculated."""
-    for correction in corrections:
-        item = table.item(correction.row, _FIELD_COLUMNS[correction.field].index)
-        if item is not None:
-            item.setText(correction.text)
+    with table.silently():
+        for correction in corrections:
+            item = table.item(correction.row, _FIELD_COLUMNS[correction.field].index)
+            if item is not None:
+                item.setText(correction.text)

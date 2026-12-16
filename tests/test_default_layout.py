@@ -37,11 +37,6 @@ class DefaultDockLayoutTests(unittest.TestCase):
         self.app.processEvents()
 
     def tearDown(self):
-        export_dialog = self.window.plot.scene().exportDialog
-        if export_dialog is not None:
-            export_dialog.close()
-            export_dialog.deleteLater()
-            self.window.plot.scene().exportDialog = None
         self.window.close()
         self.window.deleteLater()
         QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete.value)

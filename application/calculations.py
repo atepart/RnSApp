@@ -75,8 +75,8 @@ class CalculationService:
         except (ListsNotSameLength, ValueError):
             QtWidgets.QMessageBox.warning(
                 None,
-                "Не корректные данные!",
-                "В таблице данных не корректные значения для 'Диаметр ACAD' и 'Rn^-0.5'",
+                "Некорректные данные",
+                "В таблице данных некорректные значения для «Диаметр ACAD» и «1/√Rₙ»",
             )
             return False
 
@@ -87,7 +87,7 @@ class CalculationService:
         except (ListsNotSameLength, ValueError, ZeroDivisionError):
             QtWidgets.QMessageBox.warning(
                 None,
-                "Не корректные данные!",
+                "Некорректные данные",
                 "Нужны разные диаметры, конечные значения и ненулевой наклон",
             )
             return False
@@ -167,8 +167,8 @@ class CalculationService:
         except (ZeroDivisionError,):
             QtWidgets.QMessageBox.warning(
                 None,
-                "Ошибка в рассчете RNS_ERROR",
-                "Ошибка деления на ноль при расчете RNS_ERROR!",
+                "Ошибка в расчёте",
+                "Не удалось рассчитать ошибку RnS: деление на ноль.",
             )
             return False
 
@@ -225,12 +225,20 @@ class CalculationService:
     def calculate_rns_drift_square_per_sample(self):
         drift = self.param_table.get_column_value(0, ParamTableColumns.DRIFT)
         if not drift:
-            QtWidgets.QMessageBox.warning(None, "Не корректные данные!", "Не вычислен уход!")
+            QtWidgets.QMessageBox.warning(
+                None,
+                "Некорректные данные",
+                "Не вычислен уход!",
+            )
             return False
 
         rns_mean = self.param_table.get_column_value(0, ParamTableColumns.RNS)
         if not rns_mean:
-            QtWidgets.QMessageBox.warning(None, "Не корректные данные!", "Не вычислен RnS!")
+            QtWidgets.QMessageBox.warning(
+                None,
+                "Некорректные данные",
+                "Не вычислен RnS!",
+            )
             return False
 
         for row in range(self.data_table.rowCount()):

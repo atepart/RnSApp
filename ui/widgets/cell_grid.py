@@ -9,15 +9,15 @@ CellFactory = Callable[[QtWidgets.QWidget, int], CellWidget]
 
 
 class CellGrid(QtWidgets.QWidget):
-    """The «Запись» cells, COLUMNS per row, with the «Добавить ячейки» button right after the last cell.
+    """The recording grid with a full-width "+" button below its rows.
 
-    Cells are numbered from 1 and are only ever added, a whole row at a time.
+    Cells are numbered from 1. Each click adds one row.
     `cell_factory(parent, number)` builds each cell, so the grid knows nothing about the application.
     """
 
     COLUMNS = CELLS_PER_ROW
     INITIAL_ROWS = INITIAL_CELL_ROWS
-    ADD_BUTTON_TEXT = "Добавить ячейки"
+    ADD_BUTTON_TEXT = "+"
 
     def __init__(self, cell_factory: CellFactory, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
@@ -38,6 +38,18 @@ class CellGrid(QtWidgets.QWidget):
 
     def row_count(self) -> int:
         return rows_for_cells(len(self._cells), self.COLUMNS)
+
+    def reset(self) -> None:
+        """The initial number of cells, all of them empty."""
+        count = self.INITIAL_ROWS * self.COLUMNS
+        for cell in self._cells[count:]:
+            self._layout.removeWidget(cell)
+            cell.hide()
+            cell.deleteLater()
+        del self._cells[count:]
+        for cell in self._cells:
+            cell.clear()
+        self._place_add_button()
 
     def add_row(self) -> None:
         self._add_rows(1)
@@ -69,4 +81,4 @@ class CellGrid(QtWidgets.QWidget):
 
     def _place_add_button(self) -> None:
         self._layout.removeWidget(self.add_button)
-        self._layout.addWidget(self.add_button, *cell_position(len(self._cells) + 1, self.COLUMNS))
+        self._layout.addWidget(self.add_button, self.row_count(), 0, 1, self.COLUMNS)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import zipfile
@@ -9,6 +10,23 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from infrastructure.updater import list_releases
 from ui.theme import APPEARANCES, load_theme
+
+logger = logging.getLogger(__name__)
+
+PRERELEASE = "предварительная версия"
+
+
+def describe_download_error(error: Exception) -> str:
+    """Why the update was not downloaded; the libraries explain it in English only."""
+    if isinstance(error, requests.Timeout):
+        return "сервер не ответил вовремя."
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        return f"сервер вернул ошибку {error.response.status_code}."
+    if isinstance(error, requests.ConnectionError):
+        return "нет соединения с сервером."
+    if isinstance(error, zipfile.BadZipFile):
+        return "скачанный архив повреждён."
+    return str(error)
 
 
 class DownloadReleaseWorker(QtCore.QObject):
@@ -78,7 +96,8 @@ class DownloadReleaseWorker(QtCore.QObject):
 
             self.finished.emit(src_dir)
         except Exception as e:
-            self.error.emit(str(e))
+            logger.exception("Update download failed")
+            self.error.emit(describe_download_error(e))
 
 
 class FetchReleasesWorker(QtCore.QObject):
@@ -119,7 +138,7 @@ class ReleaseDetailDialog(QtWidgets.QDialog):
         if getattr(release, "published_at", None):
             parts.append(f"от {release.published_at}")
         if getattr(release, "prerelease", False):
-            parts.append("(pre-release)")
+            parts.append(f"({PRERELEASE})")
         header.setText(" ".join(parts))
         layout.addWidget(header)
 
@@ -135,7 +154,7 @@ class ReleaseDetailDialog(QtWidgets.QDialog):
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
-        # Disable choose when нет файла для платформы
+        # Нет файла для платформы — выбирать нечего
         if not getattr(release, "asset", None) or not getattr(release.asset, "download_url", ""):
             btn_choose.setEnabled(False)
 
@@ -198,7 +217,7 @@ class ReleasePickerDialog(QtWidgets.QDialog):
             if getattr(r, "published_at", None):
                 text += f"  —  {r.published_at}"
             if getattr(r, "prerelease", False):
-                text += "  [pre-release]"
+                text += f"  [{PRERELEASE}]"
             is_current = self._is_current(r.tag)
             if is_current:
                 text += "  —  установлена"

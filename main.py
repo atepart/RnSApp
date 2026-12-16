@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QApplication
 from infrastructure.repository_memory import InMemoryCellRepository
 from infrastructure.xlsx_io import XlsxCellIO
 from ui.app import RnSApp
+from ui.russian import install_russian
 
 
 def configure_logger():
@@ -40,6 +41,8 @@ if __name__ == "__main__":
     # Use dot as decimal separator globally
     QLocale.setDefault(QLocale(QLocale.C))
     app = QApplication(sys.argv)
+    # Before any widget is built: widgets take their texts when they are created
+    install_russian(app)
     # No QSS theme applied for now
     # Composition root: wire dependencies here
     repo = InMemoryCellRepository()
